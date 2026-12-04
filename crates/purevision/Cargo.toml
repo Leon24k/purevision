@@ -1,0 +1,32 @@
+[package]
+name = "purevision"
+description = "Pure-Rust real-time computer vision library (capture, imgproc, features, optical flow, tracking)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["simd", "parallel", "image-interop"]
+simd = ["purevision-imgproc/simd"]
+parallel = ["purevision-imgproc/parallel", "purevision-features/parallel", "purevision-video/parallel"]
+image-interop = ["purevision-core/image-interop"]
+camera = ["purevision-io/camera"]
+
+[dependencies]
+purevision-core.workspace = true
+purevision-imgproc.workspace = true
+purevision-features.workspace = true
+purevision-video.workspace = true
+purevision-io.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "imgproc_bench"
+harness = false
+
+[lints]
+workspace = true

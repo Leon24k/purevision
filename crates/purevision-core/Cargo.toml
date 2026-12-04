@@ -1,0 +1,19 @@
+[package]
+name = "purevision-core"
+description = "Core stride-aware image, frame, pixel format, geometry, and buffer pool primitives for purevision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["image-interop"]
+image-interop = ["dep:image"]
+
+[dependencies]
+thiserror.workspace = true
+image = { workspace = true, optional = true }
+
+[lints]
+workspace = true

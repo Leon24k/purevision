@@ -1,0 +1,20 @@
+[package]
+name = "purevision-features"
+description = "Pure-Rust keypoint detection (FAST, Shi-Tomasi), descriptors (BRIEF/ORB), and matching"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon", "purevision-imgproc/parallel"]
+
+[dependencies]
+purevision-core.workspace = true
+purevision-imgproc.workspace = true
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "purevision-io"
+description = "Cross-platform camera capture, synthetic sources, and frame pipeline abstractions for purevision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+camera = ["dep:nokhwa"]
+
+[dependencies]
+purevision-core.workspace = true
+nokhwa = { workspace = true, optional = true }
+
+[lints]
+workspace = true

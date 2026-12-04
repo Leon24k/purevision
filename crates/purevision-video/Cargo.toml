@@ -1,0 +1,21 @@
+[package]
+name = "purevision-video"
+description = "Pure-Rust optical flow (Pyramidal Lucas-Kanade), FPS metering, and tracking primitives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon", "purevision-imgproc/parallel", "purevision-features/parallel"]
+
+[dependencies]
+purevision-core.workspace = true
+purevision-imgproc.workspace = true
+purevision-features.workspace = true
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true

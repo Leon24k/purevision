@@ -1,0 +1,21 @@
+[package]
+name = "purevision-imgproc"
+description = "SIMD and parallel pure-Rust image processing operators for purevision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["simd", "parallel"]
+simd = ["dep:pulp"]
+parallel = ["dep:rayon"]
+
+[dependencies]
+purevision-core.workspace = true
+pulp = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true
