@@ -62,6 +62,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             })
             .fold(0.0_f32, f32::max);
         println!("max corner error vs ground truth: {worst:.2} px");
+        if worst > 2.0 {
+            eprintln!("error: homography error above 2 px");
+            std::process::exit(1);
+        }
     } else {
         let aligned = warp_perspective(
             a.as_view(),

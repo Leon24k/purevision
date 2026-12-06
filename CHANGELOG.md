@@ -2,6 +2,20 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-06
+
+### Added
+- Allocating forms `bgr_to_gray`, `rgba_to_gray`, `bgra_to_gray` and `otsu_threshold` (every `*_into`
+  operator now has one).
+- `LICENSE-MIT` / `LICENSE-APACHE`; crates point at the workspace README; docs.rs builds `purevision-io`
+  with `mjpeg`.
+- CI runs the examples headless on Linux, macOS and Windows; `orb_homography` and `track_objects` exit
+  non-zero when their results are wrong.
+
+### Removed
+- **Breaking:** the `simd` feature, the public `purevision_imgproc::simd` module and the `pulp`
+  dependency. The hot paths are fixed-point loops that auto-vectorize; the f32 helpers were unused.
+
 ## [0.8.0] - 2026-12-06
 
 ### Added

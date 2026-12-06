@@ -55,14 +55,35 @@ pub fn bgr_to_gray_into(src: ImageView<'_, Bgr8>, dst: &mut Image<Gray8>) -> Res
     packed_to_gray_into::<_, 2, 0>(src, dst)
 }
 
+/// Allocates and converts a `Bgr8` view to `Image<Gray8>`.
+pub fn bgr_to_gray(src: ImageView<'_, Bgr8>) -> Result<Image<Gray8>> {
+    let mut dst = Image::<Gray8>::new(src.width(), src.height())?;
+    bgr_to_gray_into(src, &mut dst)?;
+    Ok(dst)
+}
+
 /// Converts an `Rgba8` view to grayscale into `dst`.
 pub fn rgba_to_gray_into(src: ImageView<'_, Rgba8>, dst: &mut Image<Gray8>) -> Result<()> {
     packed_to_gray_into::<_, 0, 2>(src, dst)
 }
 
+/// Allocates and converts a `Rgba8` view to `Image<Gray8>`.
+pub fn rgba_to_gray(src: ImageView<'_, Rgba8>) -> Result<Image<Gray8>> {
+    let mut dst = Image::<Gray8>::new(src.width(), src.height())?;
+    rgba_to_gray_into(src, &mut dst)?;
+    Ok(dst)
+}
+
 /// Converts a `Bgra8` view to grayscale into `dst`.
 pub fn bgra_to_gray_into(src: ImageView<'_, Bgra8>, dst: &mut Image<Gray8>) -> Result<()> {
     packed_to_gray_into::<_, 2, 0>(src, dst)
+}
+
+/// Allocates and converts a `Bgra8` view to `Image<Gray8>`.
+pub fn bgra_to_gray(src: ImageView<'_, Bgra8>) -> Result<Image<Gray8>> {
+    let mut dst = Image::<Gray8>::new(src.width(), src.height())?;
+    bgra_to_gray_into(src, &mut dst)?;
+    Ok(dst)
 }
 
 /// Extracts luma (Y channel) directly from a runtime-typed [`Frame`] into `dst`.

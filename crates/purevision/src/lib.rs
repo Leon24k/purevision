@@ -24,10 +24,10 @@ pub mod prelude {
         Contour, Interpolation, MorphOp, ThresholdMode, box_blur, box_blur_into,
         build_gaussian_pyramid, build_gaussian_pyramid_into, canny, canny_into, dilate, erode,
         find_contours, frame_to_gray, frame_to_gray_into, frame_to_rgb, frame_to_rgb_into,
-        gaussian_blur, gaussian_blur_into, morphology, morphology_into, otsu_threshold_into,
-        otsu_threshold_value, pyr_down, pyr_down_into, resize, resize_into, rgb_to_gray,
-        rgb_to_gray_into, sobel_gradients, sobel_gradients_into, threshold, threshold_into,
-        warp_perspective, warp_perspective_into,
+        gaussian_blur, gaussian_blur_into, morphology, morphology_into, otsu_threshold,
+        otsu_threshold_into, otsu_threshold_value, pyr_down, pyr_down_into, resize, resize_into,
+        rgb_to_gray, rgb_to_gray_into, sobel_gradients, sobel_gradients_into, threshold,
+        threshold_into, warp_perspective, warp_perspective_into,
     };
     #[cfg(feature = "camera")]
     pub use purevision_io::{CameraConfig, CameraDevice, CameraSource, list_cameras};

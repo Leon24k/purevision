@@ -166,6 +166,10 @@ fn main() -> Result<()> {
     let mut ids: Vec<_> = lifetimes.into_iter().collect();
     ids.sort_unstable();
     println!("track id -> frames reported: {ids:?}");
+    if ids.len() != 4 {
+        eprintln!("error: expected 4 stable track ids for the 4 objects");
+        std::process::exit(1);
+    }
     println!(
         "pipeline (bg-sub + open + contours + SORT): {:.2} ms/frame avg at {W}x{H}",
         total_ms / FRAMES as f64

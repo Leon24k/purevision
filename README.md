@@ -9,7 +9,7 @@
 
 - **100% Pure Rust** — `cargo add purevision` with no C++ toolchain, CMake, `libopencv`, or GStreamer required.
 - **Real-Time First** — stride-aware zero-copy `ImageView`s, reusable `BufferPool`, latest-frame capture buffering, and zero-allocation `*_into` operators.
-- **Portable SIMD + Parallel** — runtime CPU dispatch (AVX-512 / AVX2 / SSE / NEON) via `pulp` on stable Rust, plus `rayon` row-level parallelism.
+- **Fast without `unsafe`** — fixed-point, branch-free inner loops that the compiler auto-vectorizes, plus `rayon` row-band parallelism. Build with `RUSTFLAGS="-C target-cpu=native"` to let it use AVX2/AVX-512.
 - **Ecosystem Friendly** — built-in interoperability with the `image` crate (`DynamicImage`, `ImageBuffer`).
 
 ## Workspace Structure

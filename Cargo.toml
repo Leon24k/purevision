@@ -10,23 +10,23 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Leon24k/purevision"
+readme = "README.md"
 keywords = ["computer-vision", "image-processing", "camera", "optical-flow", "pure-rust"]
 categories = ["computer-vision", "multimedia::images", "multimedia::video"]
 
 [workspace.dependencies]
-purevision-core = { path = "crates/purevision-core", version = "0.8.0", default-features = false }
-purevision-imgproc = { path = "crates/purevision-imgproc", version = "0.8.0", default-features = false }
-purevision-features = { path = "crates/purevision-features", version = "0.8.0", default-features = false }
-purevision-video = { path = "crates/purevision-video", version = "0.8.0", default-features = false }
-purevision-io = { path = "crates/purevision-io", version = "0.8.0", default-features = false }
+purevision-core = { path = "crates/purevision-core", version = "0.9.0", default-features = false }
+purevision-imgproc = { path = "crates/purevision-imgproc", version = "0.9.0", default-features = false }
+purevision-features = { path = "crates/purevision-features", version = "0.9.0", default-features = false }
+purevision-video = { path = "crates/purevision-video", version = "0.9.0", default-features = false }
+purevision-io = { path = "crates/purevision-io", version = "0.9.0", default-features = false }
 
 thiserror = "2.0"
-pulp = "0.22"
 rayon = "1.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }

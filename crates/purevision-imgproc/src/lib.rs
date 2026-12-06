@@ -1,4 +1,4 @@
-//! SIMD- and Rayon-accelerated pure-Rust image processing operators for `purevision`.
+//! Auto-vectorized, Rayon-parallel pure-Rust image processing operators for `purevision`.
 //!
 //! Every operator has an allocating form (`gaussian_blur`) and an `_into` form
 //! (`gaussian_blur_into`) that writes into a caller-owned [`Image`](purevision_core::Image),
@@ -13,14 +13,14 @@ pub mod morphology;
 pub mod pyramid;
 pub mod resize;
 mod rows;
-pub mod simd;
 pub mod threshold;
 pub mod warp;
 
 pub use canny::{canny, canny_into};
 pub use color::{
-    bgr_to_gray_into, bgra_to_gray_into, frame_to_gray, frame_to_gray_into, frame_to_nv12,
-    frame_to_rgb, frame_to_rgb_into, rgb_to_gray, rgb_to_gray_into, rgba_to_gray_into,
+    bgr_to_gray, bgr_to_gray_into, bgra_to_gray, bgra_to_gray_into, frame_to_gray,
+    frame_to_gray_into, frame_to_nv12, frame_to_rgb, frame_to_rgb_into, rgb_to_gray,
+    rgb_to_gray_into, rgba_to_gray, rgba_to_gray_into,
 };
 pub use contours::{Contour, find_contours};
 pub use filter::{
@@ -31,7 +31,8 @@ pub use morphology::{MorphOp, dilate, erode, morphology, morphology_into};
 pub use pyramid::{build_gaussian_pyramid, build_gaussian_pyramid_into, pyr_down, pyr_down_into};
 pub use resize::{Interpolation, resize, resize_into};
 pub use threshold::{
-    ThresholdMode, otsu_threshold_into, otsu_threshold_value, threshold, threshold_into,
+    ThresholdMode, otsu_threshold, otsu_threshold_into, otsu_threshold_value, threshold,
+    threshold_into,
 };
 pub use warp::{warp_perspective, warp_perspective_into};
 

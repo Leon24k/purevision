@@ -128,3 +128,10 @@ pub fn otsu_threshold_into(src: ImageView<'_, Gray8>, dst: &mut Image<Gray8>) ->
     threshold_into(src, dst, t, 255, ThresholdMode::Binary)?;
     Ok(t)
 }
+
+/// Allocates and binarizes `src` with Otsu's threshold; returns the mask and the threshold.
+pub fn otsu_threshold(src: ImageView<'_, Gray8>) -> Result<(Image<Gray8>, u8)> {
+    let mut dst = Image::<Gray8>::new(src.width(), src.height())?;
+    let t = otsu_threshold_into(src, &mut dst)?;
+    Ok((dst, t))
+}

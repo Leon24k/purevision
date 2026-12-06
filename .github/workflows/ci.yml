@@ -40,6 +40,18 @@ jobs:
         run: cargo test --workspace --no-default-features
       - name: Build examples (incl. live webcam)
         run: cargo build --workspace --examples --features purevision/camera
+      - name: Run examples (headless smoke test)
+        shell: bash
+        run: |
+          out="${RUNNER_TEMP}/pv-examples"
+          mkdir -p "$out"
+          run() { cargo run --release -q -p purevision --example "$@"; }
+          run realtime_pipeline
+          run track_objects -- "$out/tracks.avi"
+          run video_io -- "$out/synthetic.avi"
+          run video_io -- "$out/synthetic.avi" "$out/edges.y4m" edges
+          run orb_homography
+          run bench_compare -- "$out"
       - name: Build benchmarks
         run: cargo bench --workspace --no-run
       - name: Docs

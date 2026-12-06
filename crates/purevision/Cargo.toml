@@ -6,12 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["simd", "parallel", "image-interop", "mjpeg"]
-simd = ["purevision-imgproc/simd"]
+default = ["parallel", "image-interop", "mjpeg"]
 parallel = ["purevision-imgproc/parallel", "purevision-features/parallel", "purevision-video/parallel"]
 image-interop = ["purevision-core/image-interop"]
 mjpeg = ["purevision-io/mjpeg"]

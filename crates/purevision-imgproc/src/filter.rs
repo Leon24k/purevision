@@ -32,7 +32,7 @@ pub fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>> {
 
 /// Applies a separable Gaussian blur to `src` and writes the result into `dst`.
 ///
-/// Both passes use `pulp` runtime-dispatched SIMD FMA row accumulation and optional `rayon` row
+/// Q8 fixed-point separable filter (auto-vectorized 16/32-bit lanes) with optional `rayon` row
 /// parallelism. Borders are replicated.
 ///
 /// ```

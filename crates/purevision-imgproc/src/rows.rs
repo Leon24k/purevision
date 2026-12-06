@@ -3,7 +3,9 @@
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::simd::PARALLEL_PIXEL_THRESHOLD;
+/// Minimum pixel count before engaging Rayon row parallelism.
+#[cfg(feature = "parallel")]
+const PARALLEL_PIXEL_THRESHOLD: usize = 65_536;
 
 /// Calls `f(scratch, y, row)` for the first `height` rows of `data` (each row is `stride` long,
 /// the last one may be shorter). Runs on the Rayon pool when the `parallel` feature is enabled and
@@ -31,8 +33,6 @@ where
             });
         return;
     }
-    #[cfg(not(feature = "parallel"))]
-    let _ = PARALLEL_PIXEL_THRESHOLD;
 
     let mut s = init();
     for (y, row) in data.chunks_mut(stride).take(height).enumerate() {
