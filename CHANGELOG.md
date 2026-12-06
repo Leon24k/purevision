@@ -2,6 +2,15 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-07
+
+First stable release: the public API follows Semantic Versioning from here on.
+
+### Added
+- `purevision::guide`: a doc-tested user guide (images and views, zero-allocation loops, ORB +
+  homography, optical flow, background subtraction + SORT, video files, cameras, performance).
+- Crate-level quickstart example and README sections on installation, feature flags and stability policy.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added

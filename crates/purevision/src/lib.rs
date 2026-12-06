@@ -2,6 +2,23 @@
 //!
 //! Pure-Rust, zero-OpenCV-FFI computer vision library designed for real-time pipelines:
 //! `capture → process → detect/track → output`.
+//!
+//! ```
+//! use purevision::prelude::*;
+//!
+//! let mut source = SyntheticSource::new(640, 480, 30.0)?;
+//! let frame = source.next_frame()?.unwrap();
+//! let gray = frame_to_gray(&frame)?;
+//! let edges = canny(gaussian_blur(gray.as_view(), 1.4)?.as_view(), 50.0, 150.0)?;
+//! let corners = good_features_to_track(gray.as_view(), ShiTomasiParams::default())?;
+//! println!("{} edge pixels, {} corners", edges.as_raw_slice().iter().filter(|&&e| e > 0).count(), corners.len());
+//! # Ok::<(), VisionError>(())
+//! ```
+//!
+//! Start with the [`guide`], then browse the [`prelude`]. The sub-crates are re-exported as
+//! [`core`], [`imgproc`], [`features`], [`video`] and [`io`].
+
+pub mod guide;
 
 pub use purevision_core as core;
 pub use purevision_features as features;

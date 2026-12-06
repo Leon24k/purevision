@@ -19,10 +19,28 @@ crates/
 ├── purevision-core/       # Image<P>, ImageView, Frame, PixelFormat, BufferPool, `image` interop
 ├── purevision-imgproc/    # Color (incl. YUYV/NV12 -> RGB), blur, Sobel, Canny, threshold/Otsu, morphology, resize, warp, pyramids, contours
 ├── purevision-features/   # FAST-9, Shi-Tomasi, multi-scale ORB, Hamming / cross-check matching, RANSAC homography
-├── purevision-video/      # Pyramidal Lucas-Kanade (pyramid reuse, forward-backward check), FPS telemetry
-├── purevision-io/         # FrameSource, LatestFrameCapture, SyntheticSource, optional CameraSource (native YUYV/NV12, pure-Rust MJPEG)
+├── purevision-video/      # Lucas-Kanade (pyramid reuse, forward-backward check), background subtraction, SORT tracker, FPS
+├── purevision-io/         # FrameSource/FrameSink, LatestFrameCapture, Y4M + MJPEG-AVI files, optional CameraSource
 └── purevision/            # Umbrella crate + prelude + examples + benchmarks
 ```
+
+## Install
+
+```toml
+[dependencies]
+purevision = "1"                                          # imgproc, features, tracking, video files
+# purevision = { version = "1", features = ["camera"] }  # + native webcam capture
+```
+
+| Feature | Default | What it adds |
+|---|---|---|
+| `parallel` | yes | Rayon row-band parallelism |
+| `image-interop` | yes | Conversions to/from the `image` crate |
+| `mjpeg` | yes | Motion-JPEG AVI reader/writer |
+| `camera` | no | Webcams via `nokhwa` (Media Foundation, AVFoundation, V4L2); Linux needs `libclang-dev` |
+
+The **[user guide](crates/purevision/src/guide.rs)** (`purevision::guide` on docs.rs) walks through every
+part of the library with tested examples.
 
 ## Quickstart
 
@@ -143,6 +161,13 @@ cargo run --release -p purevision --example realtime_pipeline
 cargo bench -p purevision
 ```
 
+## Stability
+
+From 1.0, `purevision` follows [Semantic Versioning](https://semver.org/): no breaking API changes before
+2.0. Public enums are `#[non_exhaustive]`, so new pixel formats, errors or modes are not breaking. The
+minimum supported Rust version (currently 1.88, checked in CI) may rise only in minor releases.
+Tested on Linux, macOS and Windows in CI; the crate forbids `unsafe` code.
+
 ## License
 
-Dual-licensed under MIT or Apache-2.0.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
