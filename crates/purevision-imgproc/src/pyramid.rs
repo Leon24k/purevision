@@ -14,44 +14,37 @@ pub fn pyr_down_into(src: ImageView<'_, Gray8>, dst: &mut Image<Gray8>) -> Resul
     let dw = sw.div_ceil(2);
     let dh = sh.div_ceil(2);
 
-    // Horizontal pass into a `dw x sh` f32 buffer (only even columns are evaluated).
-    let mut temp = vec![0.0_f32; dw * sh];
-    for_each_row(
-        &mut temp,
-        dw,
-        sh,
-        || (),
-        |(), y, trow| {
-            let srow = src.row(y);
-            let at = |x: isize| f32::from(srow[clamp_index(x, sw)]);
-            for (dx, out) in trow.iter_mut().enumerate() {
-                let cx = (dx * 2) as isize;
-                *out =
-                    (at(cx - 2) + 4.0 * at(cx - 1) + 6.0 * at(cx) + 4.0 * at(cx + 1) + at(cx + 2))
-                        * (1.0 / 16.0);
-            }
-        },
-    );
-
-    // Vertical pass evaluating even rows.
+    // Per output row: vertical 5-tap over full-width source rows (contiguous, vectorizes) into a
+    // u16 scratch row, then the horizontal 5-tap at even columns. Integer weights: the vertical sum
+    // is at most 16 * 255 and the horizontal one 256 * 255, so everything fits 16-bit lanes.
     dst.resize_or_alloc(dw, dh)?;
     let stride = dst.stride();
     for_each_row(
         dst.as_raw_slice_mut(),
         stride,
         dh,
-        || (),
-        |(), dy, drow| {
+        || vec![0_u16; sw],
+        |tmp, dy, drow| {
             let cy = (dy * 2) as isize;
-            let r = |o: isize| {
-                let y = clamp_index(cy + o, sh);
-                &temp[y * dw..(y + 1) * dw]
-            };
+            let r = |o: isize| src.row(clamp_index(cy + o, sh));
             let (r0, r1, r2, r3, r4) = (r(-2), r(-1), r(0), r(1), r(2));
+            for (x, t) in tmp.iter_mut().enumerate() {
+                let [a, b, c, d, e] = [r0[x], r1[x], r2[x], r3[x], r4[x]].map(u16::from);
+                *t = a + 4 * (b + d) + 6 * c + e;
+            }
+            let at = |x: isize| u32::from(tmp[clamp_index(x, sw)]);
+            // Interior outputs (cx - 2 >= 0 and cx + 2 < sw) index directly.
+            let interior = if sw >= 5 { (sw - 3) / 2 } else { 0 };
             for (dx, d) in drow[..dw].iter_mut().enumerate() {
-                let v =
-                    (r0[dx] + 4.0 * r1[dx] + 6.0 * r2[dx] + 4.0 * r3[dx] + r4[dx]) * (1.0 / 16.0);
-                *d = (v + 0.5) as u8;
+                let cx = dx * 2;
+                let v = if dx >= 1 && dx <= interior {
+                    let t = &tmp[cx - 2..cx + 3];
+                    u32::from(t[0] + 4 * (t[1] + t[3]) + 6 * t[2] + t[4])
+                } else {
+                    let c = cx as isize;
+                    at(c - 2) + 4 * (at(c - 1) + at(c + 1)) + 6 * at(c) + at(c + 2)
+                };
+                *d = ((v + 128) >> 8) as u8;
             }
         },
     );

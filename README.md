@@ -91,21 +91,44 @@ used without conversion, MJPEG is decoded by the pure-Rust `zune-jpeg`.
 
 Hardware smoke test: `cargo test -p purevision-io --features camera -- --ignored --nocapture`.
 
-## Performance (640x480, 12 threads, `cargo bench -p purevision`)
+## Performance vs OpenCV
 
-| Operator | Time |
-|---|---|
-| RGB -> gray | 0.22 ms |
-| YUYV -> RGB | 0.54 ms |
-| Gaussian blur (sigma 1.4) | 1.2 ms |
-| Canny | 2.4 ms |
-| Morphology open (5x5) | 0.38 ms |
-| Bilinear resize to 320x240 | 0.44 ms |
-| FAST-9 + NMS | 0.95 ms |
-| ORB, 500 features, 8 levels | 6.5 ms |
-| LK, 40 points, reused pyramid + FB check | 1.3 ms |
-| Background subtraction | 0.20 ms |
-| SORT update, 30 objects | 0.016 ms |
+Median of 60 runs on identical 640x480 input, AMD Ryzen 5 6600H (6C/12T), Windows 11, Rust 1.100 `--release`
+vs OpenCV 5.0.0 (`opencv-python`, 12 threads). Ratio = purevision / OpenCV (lower is better for purevision).
+
+| Operator (640x480) | purevision | OpenCV | ratio |
+|---|---:|---:|---:|
+| rgb_to_gray | 0.059 | 0.039 | 1.5x |
+| gaussian_blur_s1.4 | 0.283 | 0.107 | 2.6x |
+| sobel_xy_f32 | 0.681 | 0.568 | 1.2x |
+| canny_50_150 | 0.756 | 0.750 | 1.0x |
+| otsu_threshold | 0.247 | 0.219 | 1.1x |
+| morph_open_5x5 | 0.306 | 0.083 | 3.7x |
+| resize_bilinear_320x240 | 0.101 | 0.014 | 7.4x |
+| pyr_down | 0.050 | 0.021 | 2.4x |
+| warp_perspective_bilinear | 0.731 | 0.144 | 5.1x |
+| find_contours_external | 0.245 | 0.242 | 1.0x |
+| fast9_t20_nms | 0.476 | 0.187 | 2.5x |
+| good_features_40 | 5.156 | 3.304 | 1.6x |
+| orb_500 | 5.133 | 3.435 | 1.5x |
+| match_hamming_crosscheck | 1.195 | 1.400 | 0.9x |
+| find_homography_ransac_200 | 0.043 | 0.505 | 0.1x |
+| lk_40pts_3levels | 0.568 | 0.691 | 0.8x |
+| background_subtraction | 0.195 | 1.460 | 0.1x |
+
+Accuracy on identical input: Canny edges agree with OpenCV (`L2gradient=True`) on 99.99% of pixels; the
+Gaussian blur differs from OpenCV's 11x11 kernel by 0.15 gray levels on average (max 2).
+`background_subtraction` compares our single-Gaussian model with OpenCV's MOG2 (a heavier mixture model), and
+OpenCV's `findHomography` adds Levenberg-Marquardt refinement, so those two rows are not like-for-like.
+
+Reproduce:
+
+```bash
+cargo run --release -p purevision --example bench_compare -- <dir>
+python benches/opencv_compare.py <dir>    # needs opencv-python + numpy
+```
+
+Criterion micro-benchmarks: `cargo bench -p purevision`.
 
 ## Running Tests, Examples & Benchmarks
 

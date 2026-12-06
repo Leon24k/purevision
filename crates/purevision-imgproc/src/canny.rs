@@ -2,9 +2,8 @@
 
 use purevision_core::{Gray8, Image, ImageView, Result, VisionError};
 
-use crate::filter::sobel_gradients;
+use crate::filter::{sobel_row, sobel_rows};
 use crate::rows::for_each_row;
-use crate::simd::gradient_magnitude_row_f32;
 
 /// Runs Canny edge detection on a (typically pre-smoothed) grayscale view and writes edges (`0` or `255`) into `dst`.
 pub fn canny_into(
@@ -13,9 +12,8 @@ pub fn canny_into(
     low_threshold: f32,
     high_threshold: f32,
 ) -> Result<()> {
-    // Tangent boundaries for 22.5 deg and 67.5 deg
-    const TAN_22_5: f32 = 0.414_213_57;
-    const TAN_67_5: f32 = 2.414_213_6;
+    // tan(22.5 deg) in Q15 for the integer direction test (as in OpenCV).
+    const TG22: i32 = 13_573;
 
     if low_threshold < 0.0 || high_threshold <= low_threshold {
         return Err(VisionError::InvalidParameter {
@@ -33,56 +31,87 @@ pub fn canny_into(
         return Ok(());
     }
 
-    let (gx, gy) = sobel_gradients(src)?;
-
-    let mut mag = vec![0.0_f32; width * height];
+    // Squared L2 magnitude (exact in i32 and in f32: at most 2 * 1020^2 < 2^24), so no sqrt.
+    let (low2, high2) = (
+        low_threshold * low_threshold,
+        high_threshold * high_threshold,
+    );
+    let grads = |y: usize, gx: &mut [i16], gy: &mut [i16]| {
+        let (top, mid, bot) = sobel_rows(src, y);
+        sobel_row(top, mid, bot, gx, false);
+        sobel_row(top, mid, bot, gy, true);
+    };
+    let mut mag = vec![0_i32; width * height];
     for_each_row(
         &mut mag,
         width,
         height,
-        || (),
-        |(), y, row| {
-            gradient_magnitude_row_f32(gx.row(y), gy.row(y), row);
+        || (vec![0_i16; width], vec![0_i16; width]),
+        |(gx, gy), y, row| {
+            grads(y, gx, gy);
+            for ((m, &dx), &dy) in row.iter_mut().zip(gx.iter()).zip(gy.iter()) {
+                let (dx, dy) = (i32::from(dx), i32::from(dy));
+                *m = dx * dx + dy * dy;
+            }
         },
     );
 
-    // Non-maximum suppression + double threshold classification, row-parallel:
-    // 0 = none, 1 = weak, 2 = strong
+    // Non-maximum suppression + double threshold classification, row-parallel. Gradients of the
+    // center row are recomputed (cheap) instead of being stored. 0 = none, 1 = weak, 2 = strong.
     let mut state = vec![0_u8; width * height];
     for_each_row(
         &mut state,
         width,
         height,
-        || (),
-        |(), y, srow| {
+        || (vec![0_i16; width], vec![0_i16; width]),
+        |(gx, gy), y, srow| {
             if y == 0 || y == height - 1 {
                 return;
             }
-            let at = |xx: usize, yy: usize| mag[yy * width + xx];
-            let (gx_row, gy_row) = (gx.row(y), gy.row(y));
+            grads(y, gx, gy);
+            let (up, row, down) = (
+                &mag[(y - 1) * width..y * width],
+                &mag[y * width..(y + 1) * width],
+                &mag[(y + 1) * width..(y + 2) * width],
+            );
             for x in 1..(width - 1) {
-                let m = at(x, y);
-                if m < low_threshold {
+                let m = row[x];
+                if (m as f32) < low2 {
                     continue;
                 }
-                let (dx, dy) = (gx_row[x], gy_row[x]);
+                let (dx, dy) = (i32::from(gx[x]), i32::from(gy[x]));
                 let (adx, ady) = (dx.abs(), dy.abs());
-                let (n1, n2) = if ady <= adx * TAN_22_5 {
-                    (at(x - 1, y), at(x + 1, y)) // 0 deg
-                } else if ady >= adx * TAN_67_5 {
-                    (at(x, y - 1), at(x, y + 1)) // 90 deg
-                } else if (dx >= 0.0) == (dy >= 0.0) {
-                    (at(x - 1, y - 1), at(x + 1, y + 1)) // 45 deg
+                let tg22x = adx * TG22;
+                let ys = ady << 15;
+                // Strict on one side so plateaus yield one-pixel-wide edges (OpenCV semantics).
+                let is_max = if ys < tg22x {
+                    m > row[x - 1] && m >= row[x + 1] // 0 deg
+                } else if ys > tg22x + (adx << 16) {
+                    m > up[x] && m >= down[x] // 90 deg
+                } else if (dx ^ dy) >= 0 {
+                    m > up[x - 1] && m > down[x + 1] // 45 deg
                 } else {
-                    (at(x + 1, y - 1), at(x - 1, y + 1)) // 135 deg
+                    m > up[x + 1] && m > down[x - 1] // 135 deg
                 };
-                if m >= n1 && m >= n2 {
-                    srow[x] = if m >= high_threshold { 2 } else { 1 };
+                if is_max {
+                    srow[x] = if m as f32 >= high2 { 2 } else { 1 };
                 }
             }
         },
     );
 
+    hysteresis(&mut state, width, height);
+    for y in 0..height {
+        let srow = &state[y * width..(y + 1) * width];
+        for (d, &s) in dst.row_mut(y).iter_mut().zip(srow) {
+            *d = if s == 2 { 255 } else { 0 };
+        }
+    }
+    Ok(())
+}
+
+/// Promotes weak pixels (1) 8-connected to strong ones (2) to strong.
+fn hysteresis(state: &mut [u8], width: usize, height: usize) {
     // Hysteresis edge tracking (8-connected flood fill from strong edges)
     let mut stack: Vec<usize> = state
         .iter()
@@ -101,15 +130,6 @@ pub fn canny_into(
             }
         }
     }
-
-    for y in 0..height {
-        let srow = &state[y * width..(y + 1) * width];
-        for (d, &s) in dst.row_mut(y).iter_mut().zip(srow) {
-            *d = if s == 2 { 255 } else { 0 };
-        }
-    }
-
-    Ok(())
 }
 
 /// Allocates and runs Canny edge detection on `src`.

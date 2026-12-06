@@ -325,4 +325,69 @@ mod tests {
             warp_perspective(img.as_view(), 10, 10, &singular, Interpolation::Nearest).is_err()
         );
     }
+
+    #[test]
+    fn contours_match_flood_fill_reference_on_random_masks() {
+        let mut seed = 0xC0FF_EE11_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for case in 0..60 {
+            let (w, h) = (1 + rnd(40), 1 + rnd(30));
+            let mut img = Image::<Gray8>::new(w, h).unwrap();
+            let density = 1 + case % 6;
+            for y in 0..h {
+                for x in 0..w {
+                    img.row_mut(y)[x] = if rnd(8) < density { 255 } else { 0 };
+                }
+            }
+            // Reference: raster-order flood fill (8-connected), bbox + pixel count + start pixel.
+            let mut seen = vec![false; w * h];
+            let mut expected = Vec::new();
+            for y in 0..h {
+                for x in 0..w {
+                    if img.row(y)[x] == 0 || seen[y * w + x] {
+                        continue;
+                    }
+                    let (mut x0, mut y0, mut x1, mut y1, mut n) = (x, y, x, y, 0);
+                    let mut stack = vec![(x, y)];
+                    seen[y * w + x] = true;
+                    while let Some((cx, cy)) = stack.pop() {
+                        n += 1;
+                        (x0, y0, x1, y1) = (x0.min(cx), y0.min(cy), x1.max(cx), y1.max(cy));
+                        for ny in cy.saturating_sub(1)..=(cy + 1).min(h - 1) {
+                            for nx in cx.saturating_sub(1)..=(cx + 1).min(w - 1) {
+                                if img.row(ny)[nx] != 0 && !seen[ny * w + nx] {
+                                    seen[ny * w + nx] = true;
+                                    stack.push((nx, ny));
+                                }
+                            }
+                        }
+                    }
+                    expected.push(((x, y), Rect::new(x0, y0, x1 - x0 + 1, y1 - y0 + 1), n));
+                }
+            }
+            let got = find_contours(img.as_view()).unwrap();
+            assert_eq!(got.len(), expected.len(), "case {case}");
+            for (c, &((sx, sy), bb, n)) in got.iter().zip(&expected) {
+                assert_eq!(c.bounding_box, bb, "case {case}");
+                assert_eq!((c.points[0].x as usize, c.points[0].y as usize), (sx, sy));
+                assert!(c.area >= n as f32);
+                for p in &c.points {
+                    let (px, py) = (p.x as usize, p.y as usize);
+                    assert!(bb.contains(px, py) && img.row(py)[px] != 0, "case {case}");
+                }
+                // Every bounding-box edge is touched by the outer boundary.
+                let xs = c.points.iter().map(|p| p.x as usize);
+                let ys = c.points.iter().map(|p| p.y as usize);
+                assert_eq!(xs.clone().min(), Some(bb.x));
+                assert_eq!(xs.max(), Some(bb.right() - 1));
+                assert_eq!(ys.clone().min(), Some(bb.y));
+                assert_eq!(ys.max(), Some(bb.bottom() - 1), "case {case}");
+            }
+        }
+    }
 }

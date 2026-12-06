@@ -46,6 +46,10 @@ required-features = ["mjpeg"]
 name = "track_objects"
 required-features = ["mjpeg"]
 
+[[example]]
+name = "bench_compare"
+required-features = ["image-interop"]
+
 [[bench]]
 name = "imgproc_bench"
 harness = false

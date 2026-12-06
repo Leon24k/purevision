@@ -2,6 +2,27 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-06
+
+### Added
+- OpenCV comparison harness: `bench_compare` example + `benches/opencv_compare.py` (timings on identical
+  input plus Canny/Gaussian accuracy checks). Results table in the README.
+
+### Changed (performance, 640x480, 12 threads)
+- Row-parallel operators now split work into row bands instead of one Rayon task per row; per-row tasks
+  were slower than single-threaded (e.g. ORB 109 ms -> 5.1 ms, resize 0.95 -> 0.10 ms, FAST 7.1 -> 0.48 ms).
+- `find_contours`: run-length union-find labeling instead of per-pixel BFS (10.8 -> 0.25 ms).
+- `pyr_down`: 16-bit fixed point, vertical-first (1.1 -> 0.05 ms).
+- `gaussian_blur`: Q8 fixed point like OpenCV's 8-bit path (0.55 -> 0.28 ms).
+- `canny`: fused integer pipeline (squared L2 magnitude, integer direction test, no stored gradients)
+  (1.6 -> 0.76 ms); `sobel_gradients` vectorized interior (0.85 -> 0.68 ms).
+
+### Fixed
+- `find_contours`: Moore tracing now uses Jacob's stopping criterion, so boundaries that revisit their
+  start pixel are no longer cut short.
+- `canny`: non-maximum suppression is strict on one side (OpenCV semantics), so plateaus give one-pixel-wide
+  edges. Output matches OpenCV on 99.99% of pixels.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

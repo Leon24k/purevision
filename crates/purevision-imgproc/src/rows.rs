@@ -15,11 +15,20 @@ where
     F: Fn(&mut S, usize, &mut [T]) + Sync + Send,
 {
     #[cfg(feature = "parallel")]
-    if stride * height >= PARALLEL_PIXEL_THRESHOLD {
-        data.par_chunks_mut(stride)
-            .take(height)
+    if stride * height >= PARALLEL_PIXEL_THRESHOLD && rayon::current_num_threads() > 1 {
+        // Bands of rows (a few per worker) instead of one task per row: per-task overhead and
+        // per-task `init` scratch allocations otherwise dominate on 640x480-sized images.
+        let band = height.div_ceil(rayon::current_num_threads() * 4).max(1);
+        let len = (stride * height).min(data.len());
+        data[..len]
+            .par_chunks_mut(stride * band)
             .enumerate()
-            .for_each_init(init, |s, (y, row)| f(s, y, row));
+            .for_each(|(b, rows)| {
+                let mut s = init();
+                for (i, row) in rows.chunks_mut(stride).enumerate() {
+                    f(&mut s, b * band + i, row);
+                }
+            });
         return;
     }
     #[cfg(not(feature = "parallel"))]

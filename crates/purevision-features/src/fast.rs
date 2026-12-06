@@ -73,7 +73,18 @@ pub fn detect_fast(
         }
     };
     #[cfg(feature = "parallel")]
-    scores.par_chunks_mut(w).enumerate().for_each(score_row);
+    {
+        // Bands of rows: one Rayon task per row costs more than scoring the row.
+        let band = h.div_ceil(rayon::current_num_threads() * 4).max(1);
+        scores
+            .par_chunks_mut(w * band)
+            .enumerate()
+            .for_each(|(b, rows)| {
+                for (i, row) in rows.chunks_mut(w).enumerate() {
+                    score_row((b * band + i, row));
+                }
+            });
+    }
     #[cfg(not(feature = "parallel"))]
     scores.chunks_mut(w).enumerate().for_each(score_row);
 
