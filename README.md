@@ -17,8 +17,8 @@
 ```text
 crates/
 ├── purevision-core/       # Image<P>, ImageView, Frame, PixelFormat, BufferPool, `image` interop
-├── purevision-imgproc/    # Color (incl. YUYV/NV12 -> RGB), blur, Sobel, Canny, threshold/Otsu, morphology, resize, pyramids, contours
-├── purevision-features/   # FAST-9, Shi-Tomasi, multi-scale ORB (oFAST + Harris + rBRIEF), Hamming matching
+├── purevision-imgproc/    # Color (incl. YUYV/NV12 -> RGB), blur, Sobel, Canny, threshold/Otsu, morphology, resize, warp, pyramids, contours
+├── purevision-features/   # FAST-9, Shi-Tomasi, multi-scale ORB, Hamming / cross-check matching, RANSAC homography
 ├── purevision-video/      # Pyramidal Lucas-Kanade (pyramid reuse, forward-backward check), FPS telemetry
 ├── purevision-io/         # FrameSource, LatestFrameCapture, SyntheticSource, optional CameraSource (native YUYV/NV12, pure-Rust MJPEG)
 └── purevision/            # Umbrella crate + prelude + examples + benchmarks
@@ -44,6 +44,13 @@ fn main() -> Result<()> {
     }
     Ok(())
 }
+```
+
+## Feature Matching & Homography
+
+```bash
+cargo run --release -p purevision --example orb_homography                  # synthetic, prints error vs truth
+cargo run --release -p purevision --example orb_homography -- a.png b.png   # align your own images
 ```
 
 ## Live Webcam

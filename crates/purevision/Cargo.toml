@@ -27,10 +27,15 @@ purevision-io.workspace = true
 criterion.workspace = true
 # Window for the live webcam example only; the library itself stays headless.
 minifb = "0.29"
+image.workspace = true
 
 [[example]]
 name = "live_webcam"
 required-features = ["camera"]
+
+[[example]]
+name = "orb_homography"
+required-features = ["image-interop"]
 
 [[bench]]
 name = "imgproc_bench"

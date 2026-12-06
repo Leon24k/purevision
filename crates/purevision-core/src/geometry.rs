@@ -155,3 +155,99 @@ impl Rect {
         }
     }
 }
+
+/// 3x3 projective transform (row-major, `f64`) mapping points `p -> H * [x, y, 1]^T`.
+///
+/// ```
+/// use purevision_core::{Homography, Point2f};
+///
+/// let h = Homography::from_rows([[2.0, 0.0, 5.0], [0.0, 2.0, -1.0], [0.0, 0.0, 1.0]]);
+/// let p = h.apply(Point2f::new(1.0, 1.0)).unwrap();
+/// assert_eq!((p.x, p.y), (7.0, 1.0));
+/// let back = h.inverse().unwrap().apply(p).unwrap();
+/// assert!((back.x - 1.0).abs() < 1e-6 && (back.y - 1.0).abs() < 1e-6);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Homography {
+    /// Matrix rows.
+    pub m: [[f64; 3]; 3],
+}
+
+impl Default for Homography {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Homography {
+    /// The identity transform.
+    pub const IDENTITY: Self = Self {
+        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+
+    /// Builds a homography from row-major rows.
+    #[inline]
+    pub const fn from_rows(m: [[f64; 3]; 3]) -> Self {
+        Self { m }
+    }
+
+    /// Maps `p`. Returns `None` for points on the line at infinity (`w ~ 0`).
+    #[inline]
+    pub fn apply(&self, p: Point2f) -> Option<Point2f> {
+        let (x, y) = (f64::from(p.x), f64::from(p.y));
+        let m = &self.m;
+        let w = m[2][0] * x + m[2][1] * y + m[2][2];
+        if w.abs() < 1e-12 {
+            return None;
+        }
+        Some(Point2f::new(
+            ((m[0][0] * x + m[0][1] * y + m[0][2]) / w) as f32,
+            ((m[1][0] * x + m[1][1] * y + m[1][2]) / w) as f32,
+        ))
+    }
+
+    /// Matrix product `self * rhs` (apply `rhs` first, then `self`).
+    #[must_use]
+    pub fn compose(&self, rhs: &Self) -> Self {
+        let mut out = [[0.0; 3]; 3];
+        for (i, row) in out.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = (0..3).map(|k| self.m[i][k] * rhs.m[k][j]).sum();
+            }
+        }
+        Self { m: out }
+    }
+
+    /// Inverse transform, or `None` if the matrix is singular.
+    pub fn inverse(&self) -> Option<Self> {
+        let m = &self.m;
+        let cof = |r0: usize, r1: usize, c0: usize, c1: usize| {
+            m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+        };
+        let adj = [
+            [cof(1, 2, 1, 2), -cof(0, 2, 1, 2), cof(0, 1, 1, 2)],
+            [-cof(1, 2, 0, 2), cof(0, 2, 0, 2), -cof(0, 1, 0, 2)],
+            [cof(1, 2, 0, 1), -cof(0, 2, 0, 1), cof(0, 1, 0, 1)],
+        ];
+        let det = m[0][0] * adj[0][0] + m[0][1] * adj[1][0] + m[0][2] * adj[2][0];
+        let scale = m.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
+        if det.abs() <= 1e-12 * scale.powi(3).max(f64::MIN_POSITIVE) {
+            return None;
+        }
+        Some(Self {
+            m: adj.map(|row| row.map(|v| v / det)),
+        })
+    }
+
+    /// Scales the matrix so that `m[2][2] == 1` (when possible), for readable comparisons.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let s = self.m[2][2];
+        if s.abs() < 1e-12 {
+            return *self;
+        }
+        Self {
+            m: self.m.map(|row| row.map(|v| v / s)),
+        }
+    }
+}

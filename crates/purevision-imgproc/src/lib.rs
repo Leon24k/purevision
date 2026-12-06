@@ -15,6 +15,7 @@ pub mod resize;
 mod rows;
 pub mod simd;
 pub mod threshold;
+pub mod warp;
 
 pub use canny::{canny, canny_into};
 pub use color::{
@@ -32,10 +33,11 @@ pub use resize::{Interpolation, resize, resize_into};
 pub use threshold::{
     ThresholdMode, otsu_threshold_into, otsu_threshold_value, threshold, threshold_into,
 };
+pub use warp::{warp_perspective, warp_perspective_into};
 
 #[cfg(test)]
 mod tests {
-    use purevision_core::{Frame, Gray8, Image, ImageView, PixelFormat, Rect, Rgb8};
+    use purevision_core::{Frame, Gray8, Homography, Image, ImageView, PixelFormat, Rect, Rgb8};
 
     use super::*;
 
@@ -271,5 +273,56 @@ mod tests {
         assert_eq!(pyr[1].as_raw_slice().as_ptr(), ptr, "level buffers reused");
         build_gaussian_pyramid_into(img.as_view(), 2, &mut pyr).unwrap();
         assert_eq!(pyr.len(), 2);
+    }
+
+    #[test]
+    fn warp_identity_translation_and_roundtrip() {
+        let img = padded_noise(60, 50);
+        let same = warp_perspective(
+            img.as_view(),
+            60,
+            50,
+            &Homography::IDENTITY,
+            Interpolation::Bilinear,
+        )
+        .unwrap();
+        for y in 0..50 {
+            assert_eq!(same.row(y), img.row(y));
+        }
+
+        // Rotate 30 degrees about the center and back: interior must survive (bilinear twice).
+        let (c, s) = (30_f64.to_radians().cos(), 30_f64.to_radians().sin());
+        let (cx, cy) = (30.0, 25.0);
+        let rot = Homography::from_rows([
+            [c, -s, cx - c * cx + s * cy],
+            [s, c, cy - s * cx - c * cy],
+            [0.0, 0.0, 1.0],
+        ]);
+        let smooth = gaussian_blur(img.as_view(), 2.0).unwrap();
+        let fwd =
+            warp_perspective(smooth.as_view(), 60, 50, &rot, Interpolation::Bilinear).unwrap();
+        let back = warp_perspective(
+            fwd.as_view(),
+            60,
+            50,
+            &rot.inverse().unwrap(),
+            Interpolation::Bilinear,
+        )
+        .unwrap();
+        for y in 18..32 {
+            for x in 22..38 {
+                let d = (i32::from(back.row(y)[x]) - i32::from(smooth.row(y)[x])).abs();
+                assert!(d <= 6, "({x},{y}) differs by {d}");
+            }
+        }
+
+        // Outside the source is black; singular matrices are rejected.
+        let far = Homography::from_rows([[1.0, 0.0, 500.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let moved = warp_perspective(img.as_view(), 60, 50, &far, Interpolation::Nearest).unwrap();
+        assert!(moved.as_raw_slice().iter().all(|&v| v == 0));
+        let singular = Homography::from_rows([[0.0; 3]; 3]);
+        assert!(
+            warp_perspective(img.as_view(), 10, 10, &singular, Interpolation::Nearest).is_err()
+        );
     }
 }

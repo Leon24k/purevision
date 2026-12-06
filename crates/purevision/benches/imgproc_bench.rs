@@ -105,6 +105,37 @@ fn bench_imgproc(c: &mut Criterion) {
     });
 }
 
+fn bench_geometry(c: &mut Criterion) {
+    let mut src = SyntheticSource::new(640, 480, 60.0).unwrap();
+    let gray = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
+    let mut dst = Image::<Gray8>::new(640, 480).unwrap();
+    let tilt = Homography::from_rows([[0.95, 0.1, 10.0], [-0.08, 0.97, 5.0], [1e-4, 5e-5, 1.0]]);
+    c.bench_function("warp_perspective_bilinear_640x480", |b| {
+        b.iter(|| {
+            warp_perspective_into(
+                black_box(gray.as_view()),
+                &mut dst,
+                640,
+                480,
+                &tilt,
+                Interpolation::Bilinear,
+            )
+            .unwrap();
+        });
+    });
+
+    let src_pts: Vec<Point2f> = (0..200)
+        .map(|i| Point2f::new((i * 37 % 640) as f32, (i * 53 % 480) as f32))
+        .collect();
+    let mut dst_pts: Vec<Point2f> = src_pts.iter().map(|&p| tilt.apply(p).unwrap()).collect();
+    for p in dst_pts.iter_mut().step_by(3) {
+        p.x += 50.0; // 33% outliers
+    }
+    c.bench_function("find_homography_200pts_33pct_outliers", |b| {
+        b.iter(|| black_box(find_homography(&src_pts, &dst_pts, RansacParams::default()).unwrap()));
+    });
+}
+
 fn bench_lk_reused_pyramids(c: &mut Criterion) {
     let mut src = SyntheticSource::new(640, 480, 60.0).unwrap();
     let gray1 = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
@@ -138,5 +169,10 @@ fn bench_lk_reused_pyramids(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_imgproc, bench_lk_reused_pyramids);
+criterion_group!(
+    benches,
+    bench_imgproc,
+    bench_geometry,
+    bench_lk_reused_pyramids
+);
 criterion_main!(benches);

@@ -12,7 +12,7 @@ mod pool;
 
 pub use error::{Result, VisionError};
 pub use frame::Frame;
-pub use geometry::{Point2f, Point2i, Rect, Size};
+pub use geometry::{Homography, Point2f, Point2i, Rect, Size};
 pub use image::{Image, ImageView, ImageViewMut};
 pub use pixel::{Bgr8, Bgra8, Gray8, GrayF32, Pixel, PixelFormat, Rgb8, Rgba8};
 pub use pool::{BufferPool, PooledBuffer};

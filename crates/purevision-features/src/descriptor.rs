@@ -161,6 +161,36 @@ pub fn match_hamming(
     matches
 }
 
+/// Brute-force Hamming matcher keeping only **mutual** best matches (query's best train descriptor
+/// whose own best query is that same descriptor). Stricter than a ratio test, with no tuning knob.
+pub fn match_hamming_cross_check(
+    query: &[BinaryDescriptor],
+    train: &[BinaryDescriptor],
+    max_distance: u32,
+) -> Vec<DescriptorMatch> {
+    let best = |d: BinaryDescriptor, set: &[BinaryDescriptor]| {
+        set.iter()
+            .enumerate()
+            .map(|(i, &o)| (d.hamming_distance(o), i))
+            .min()
+    };
+    let mut matches: Vec<DescriptorMatch> = query
+        .iter()
+        .enumerate()
+        .filter_map(|(qi, &qd)| {
+            let (distance, ti) = best(qd, train)?;
+            let (_, back) = best(train[ti], query)?;
+            (back == qi && distance <= max_distance).then_some(DescriptorMatch {
+                query_idx: qi,
+                train_idx: ti,
+                distance,
+            })
+        })
+        .collect();
+    matches.sort_by_key(|m| m.distance);
+    matches
+}
+
 fn generate_pattern() -> [(i8, i8, i8, i8); 256] {
     let mut pattern = [(0_i8, 0_i8, 0_i8, 0_i8); 256];
     let mut state: u64 = 0x5EED_CAFE_1234_5678;

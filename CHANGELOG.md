@@ -2,6 +2,17 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-06
+
+### Added
+- `purevision-core`: `Homography` (apply, compose, inverse, normalized).
+- `purevision-features`: `find_homography` (Hartley-normalized DLT, adaptive deterministic RANSAC,
+  least-squares refit on inliers) with `RansacParams` / `HomographyEstimate`;
+  `match_hamming_cross_check` (mutual-best matching).
+- `purevision-imgproc`: `warp_perspective` / `warp_perspective_into` (nearest / bilinear, any 8-bit pixel type).
+- `orb_homography` example (synthetic ground truth or two image files, writes `aligned.png`).
+- `.gitattributes` normalizing line endings to LF.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

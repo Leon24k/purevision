@@ -2,23 +2,25 @@
 
 pub mod descriptor;
 pub mod fast;
+pub mod homography;
 pub mod keypoint;
 pub mod orb;
 pub mod shi_tomasi;
 
 pub use descriptor::{
     BinaryDescriptor, DescriptorMatch, compute_rbrief_descriptors, estimate_orientation,
-    match_hamming,
+    match_hamming, match_hamming_cross_check,
 };
 pub use fast::detect_fast;
+pub use homography::{HomographyEstimate, RansacParams, find_homography};
 pub use keypoint::KeyPoint;
 pub use orb::{OrbParams, detect_and_compute_orb};
 pub use shi_tomasi::{ShiTomasiParams, good_features_to_track};
 
 #[cfg(test)]
 mod tests {
-    use purevision_core::{Gray8, Image, Point2f, Rect};
-    use purevision_imgproc::gaussian_blur;
+    use purevision_core::{Gray8, Homography, Image, Point2f, Rect};
+    use purevision_imgproc::{Interpolation, gaussian_blur, warp_perspective};
 
     use super::*;
 
@@ -168,5 +170,89 @@ mod tests {
         let (k1, d1) = detect_and_compute_orb(roi, OrbParams::default()).unwrap();
         let (k2, d2) = detect_and_compute_orb(packed.as_view(), OrbParams::default()).unwrap();
         assert_eq!((k1, d1), (k2, d2));
+    }
+
+    #[test]
+    fn ransac_recovers_homography_despite_outliers() {
+        let truth =
+            Homography::from_rows([[0.95, -0.2, 40.0], [0.15, 1.05, -12.0], [2e-4, -1e-4, 1.0]]);
+        let mut state = 99_u32;
+        let mut rnd = |m: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / (1 << 24) as f32 * m
+        };
+        let src: Vec<Point2f> = (0..100)
+            .map(|_| Point2f::new(rnd(640.0), rnd(480.0)))
+            .collect();
+        let mut dst: Vec<Point2f> = src.iter().map(|&p| truth.apply(p).unwrap()).collect();
+        // 35% gross outliers, small noise on the rest.
+        for (i, d) in dst.iter_mut().enumerate() {
+            if i % 3 == 0 {
+                *d = Point2f::new(rnd(640.0), rnd(480.0));
+            } else {
+                d.x += rnd(0.6) - 0.3;
+                d.y += rnd(0.6) - 0.3;
+            }
+        }
+        let est = find_homography(&src, &dst, RansacParams::default())
+            .unwrap()
+            .expect("model");
+        assert!(est.inlier_count >= 66, "inliers {}", est.inlier_count);
+        for (i, &inl) in est.inliers.iter().enumerate() {
+            if i % 3 != 0 {
+                assert!(inl, "true inlier {i} rejected");
+            }
+        }
+        for p in [Point2f::new(10.0, 10.0), Point2f::new(600.0, 400.0)] {
+            let (a, b) = (est.homography.apply(p).unwrap(), truth.apply(p).unwrap());
+            assert!(a.distance(b) < 1.0, "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn homography_rejects_bad_input() {
+        let line: Vec<Point2f> = (0..10)
+            .map(|i| Point2f::new(i as f32, 2.0 * i as f32))
+            .collect();
+        assert!(
+            find_homography(&line, &line, RansacParams::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            find_homography(&line[..3], &line[..3], RansacParams::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(find_homography(&line, &line[..5], RansacParams::default()).is_err());
+    }
+
+    #[test]
+    fn orb_cross_check_and_ransac_recover_image_warp() {
+        let n = 320;
+        let scene = random_rects(n, 11);
+        let truth =
+            Homography::from_rows([[0.9, 0.12, 20.0], [-0.1, 0.92, 30.0], [1.5e-4, 1e-4, 1.0]]);
+        let warped =
+            warp_perspective(scene.as_view(), n, n, &truth, Interpolation::Bilinear).unwrap();
+        let (ka, da) = detect_and_compute_orb(scene.as_view(), OrbParams::default()).unwrap();
+        let (kb, db) = detect_and_compute_orb(warped.as_view(), OrbParams::default()).unwrap();
+        let m = match_hamming_cross_check(&da, &db, 64);
+        assert!(m.len() > 60, "matches {}", m.len());
+        let src: Vec<Point2f> = m.iter().map(|x| ka[x.query_idx].pt).collect();
+        let dst: Vec<Point2f> = m.iter().map(|x| kb[x.train_idx].pt).collect();
+        let est = find_homography(&src, &dst, RansacParams::default())
+            .unwrap()
+            .expect("model");
+        assert!(
+            est.inlier_count * 2 > m.len(),
+            "{} / {}",
+            est.inlier_count,
+            m.len()
+        );
+        for p in [Point2f::new(80.0, 80.0), Point2f::new(240.0, 200.0)] {
+            let (a, b) = (est.homography.apply(p).unwrap(), truth.apply(p).unwrap());
+            assert!(a.distance(b) < 2.0, "{a:?} vs {b:?}");
+        }
     }
 }
