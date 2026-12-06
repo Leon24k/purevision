@@ -37,7 +37,8 @@ pub mod prelude {
     #[cfg(feature = "mjpeg")]
     pub use purevision_io::{MjpegAviReader, MjpegAviWriter};
     pub use purevision_video::{
-        FlowPoint, FpsMeter, LkParams, calc_optical_flow_pyr_lk,
+        BBox, BackgroundParams, BackgroundSubtractor, FlowPoint, FpsMeter, LkParams,
+        MultiObjectTracker, SortParams, Track, calc_optical_flow_pyr_lk,
         calc_optical_flow_pyr_lk_from_pyramids,
     };
 }

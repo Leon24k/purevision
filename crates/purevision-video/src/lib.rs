@@ -1,12 +1,17 @@
-//! Real-time video processing, sparse optical flow, and pipeline telemetry for `purevision`.
+//! Real-time video processing for `purevision`: sparse optical flow, background subtraction,
+//! multi-object tracking, and pipeline telemetry.
 
+pub mod background;
 pub mod fps;
 pub mod optical_flow;
+pub mod tracker;
 
+pub use background::{BackgroundParams, BackgroundSubtractor};
 pub use fps::FpsMeter;
 pub use optical_flow::{
     FlowPoint, LkParams, calc_optical_flow_pyr_lk, calc_optical_flow_pyr_lk_from_pyramids,
 };
+pub use tracker::{BBox, MultiObjectTracker, SortParams, Track};
 
 #[cfg(test)]
 mod tests {
@@ -131,5 +136,196 @@ mod tests {
             "got {:?}",
             flow[0].next
         );
+    }
+
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn hungarian_matches_brute_force() {
+        fn best(cost: &[f64], rows: usize, cols: usize) -> f64 {
+            // Exhaustive over injective maps of the smaller side.
+            fn go(c: &[f64], r: usize, rows: usize, cols: usize, used: &mut [bool]) -> f64 {
+                if r == rows {
+                    return 0.0;
+                }
+                let mut b = f64::INFINITY;
+                for j in 0..cols {
+                    if !used[j] {
+                        used[j] = true;
+                        b = b.min(c[r * cols + j] + go(c, r + 1, rows, cols, used));
+                        used[j] = false;
+                    }
+                }
+                b
+            }
+            if rows <= cols {
+                go(cost, 0, rows, cols, &mut vec![false; cols])
+            } else {
+                let t: Vec<f64> = (0..cols)
+                    .flat_map(|c| (0..rows).map(move |r| cost[r * cols + c]))
+                    .collect();
+                go(&t, 0, cols, rows, &mut vec![false; rows])
+            }
+        }
+        let mut seed = 0x1234_5678_u64;
+        for rows in 1..=5 {
+            for cols in 1..=5 {
+                for _ in 0..20 {
+                    let cost: Vec<f64> = (0..rows * cols)
+                        .map(|_| (xorshift(&mut seed) % 100) as f64 / 10.0)
+                        .collect();
+                    let a = tracker::assign(&cost, rows, cols);
+                    assert_eq!(a.iter().flatten().count(), rows.min(cols));
+                    let mut seen = vec![false; cols];
+                    let mut total = 0.0;
+                    for (r, c) in a.iter().enumerate() {
+                        if let Some(c) = *c {
+                            assert!(!seen[c], "column assigned twice");
+                            seen[c] = true;
+                            total += cost[r * cols + c];
+                        }
+                    }
+                    let opt = best(&cost, rows, cols);
+                    assert!(
+                        (total - opt).abs() < 1e-9,
+                        "{rows}x{cols}: {total} vs {opt}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tracker_keeps_ids_through_occlusion_and_ignores_blips() {
+        let mut tr = MultiObjectTracker::new(SortParams::default()).unwrap();
+        let mut seen = std::collections::HashMap::<u64, Vec<u32>>::new();
+        for t in 0..40_u32 {
+            let tf = t as f32;
+            let mut dets = vec![
+                BBox::new(10.0 + 4.0 * tf, 20.0, 24.0, 24.0), // A: right
+                BBox::new(200.0 - 3.0 * tf, 120.0, 30.0, 20.0), // B: left
+            ];
+            if (15..18).contains(&t) {
+                dets.remove(0); // A occluded for 3 frames
+            }
+            if t == 25 {
+                dets.push(BBox::new(300.0, 300.0, 10.0, 10.0)); // one-frame false positive
+            }
+            for track in tr.update(&dets) {
+                seen.entry(track.id).or_default().push(t);
+                let d = dets[track.detection.unwrap()];
+                assert!(
+                    track.bbox.iou(d) > 0.7,
+                    "estimate drifted from its detection"
+                );
+            }
+        }
+        let ids: Vec<u64> = {
+            let mut v: Vec<u64> = seen.keys().copied().collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            ids,
+            vec![1, 2],
+            "the blip must never be reported, A must keep its id"
+        );
+        assert_eq!(seen[&1].len(), 37, "A reported in every visible frame");
+        assert_eq!(seen[&2].len(), 40);
+        let a = tr.tracks().iter().find(|t| t.id == 1).unwrap();
+        assert!(
+            (a.velocity.x - 4.0).abs() < 0.3 && a.velocity.y.abs() < 0.3,
+            "{:?}",
+            a.velocity
+        );
+    }
+
+    #[test]
+    fn tracker_drops_tracks_after_max_age_and_handles_empty_input() {
+        let mut tr = MultiObjectTracker::new(SortParams {
+            max_age: 2,
+            ..SortParams::default()
+        })
+        .unwrap();
+        assert!(tr.update(&[]).is_empty());
+        for _ in 0..3 {
+            tr.update(&[BBox::new(0.0, 0.0, 10.0, 10.0)]);
+        }
+        assert_eq!(tr.tracks().len(), 1);
+        for _ in 0..3 {
+            assert!(tr.update(&[BBox::new(0.0, 0.0, f32::NAN, 1.0)]).is_empty());
+        }
+        assert!(tr.tracks().is_empty());
+        assert!(
+            MultiObjectTracker::new(SortParams {
+                iou_threshold: 1.5,
+                ..SortParams::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn background_subtraction_feeds_tracker() {
+        use purevision_imgproc::{MorphOp, find_contours, morphology_into};
+
+        let (w, h) = (160, 120);
+        let mut bg = BackgroundSubtractor::new(BackgroundParams::default()).unwrap();
+        let mut tr = MultiObjectTracker::new(SortParams::default()).unwrap();
+        let (mut mask, mut clean) = (
+            Image::<Gray8>::new(w, h).unwrap(),
+            Image::<Gray8>::new(w, h).unwrap(),
+        );
+        let mut seed = 99_u64;
+        let mut ids = std::collections::HashSet::new();
+        for t in 0..60_usize {
+            // Textured static background + sensor noise; two bright squares enter at t = 5.
+            let mut img = Image::<Gray8>::new(w, h).unwrap();
+            let truth = [(10 + 2 * t, 20), (140 - 2 * t, 80)];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut v =
+                        60 + ((x / 8 + y / 8) % 2) as i32 * 40 + (xorshift(&mut seed) % 7) as i32
+                            - 3;
+                    if t >= 5
+                        && truth.iter().any(|&(ox, oy)| {
+                            (ox..ox + 14).contains(&x) && (oy..oy + 14).contains(&y)
+                        })
+                    {
+                        v = 230;
+                    }
+                    img.row_mut(y)[x] = v as u8;
+                }
+            }
+            bg.apply(img.as_view(), &mut mask).unwrap();
+            morphology_into(mask.as_view(), &mut clean, MorphOp::Open, 1).unwrap();
+            let dets: Vec<BBox> = find_contours(clean.as_view())
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.bounding_box.area() >= 50)
+                .map(|c| BBox::from(c.bounding_box))
+                .collect();
+            if t >= 5 {
+                assert_eq!(dets.len(), 2, "frame {t}: {dets:?}");
+            }
+            for track in tr.update(&dets) {
+                ids.insert(track.id);
+                if t > 12 {
+                    let c = track.bbox.center();
+                    let err = truth
+                        .iter()
+                        .map(|&(ox, oy)| c.distance(Point2f::new(ox as f32 + 7.0, oy as f32 + 7.0)))
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(err < 2.0, "frame {t}: center error {err}");
+                }
+            }
+        }
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(bg.background().is_some());
     }
 }

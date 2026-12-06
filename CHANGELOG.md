@@ -2,6 +2,20 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- `purevision-video`: `BackgroundSubtractor` / `BackgroundParams` (adaptive per-pixel Gaussian, selective
+  update so stopped objects fade in slowly), `MultiObjectTracker` / `SortParams` / `Track` / `BBox`
+  (SORT: constant-velocity Kalman per box coordinate, `IoU` cost, optimal Hungarian assignment,
+  `max_age` coasting through occlusions, tracks confirmed once after `min_hits`).
+- `track_objects` example: background subtraction -> opening -> contours -> SORT, optional annotated `.avi`.
+- Benchmarks for background subtraction and SORT updates.
+
+### Fixed
+- `purevision-io`: video headers can no longer request unbounded allocations (Y4M size cap, AVI chunks read
+  incrementally).
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

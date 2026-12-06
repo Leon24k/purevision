@@ -169,10 +169,43 @@ fn bench_lk_reused_pyramids(c: &mut Criterion) {
     });
 }
 
+fn bench_tracking(c: &mut Criterion) {
+    let mut src = SyntheticSource::new(640, 480, 60.0).unwrap();
+    let gray1 = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
+    let gray2 = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
+    let mut bg = BackgroundSubtractor::new(BackgroundParams::default()).unwrap();
+    let mut mask = Image::<Gray8>::new(640, 480).unwrap();
+    bg.apply(gray1.as_view(), &mut mask).unwrap();
+    c.bench_function("background_subtractor_640x480", |b| {
+        b.iter(|| bg.apply(black_box(gray2.as_view()), &mut mask).unwrap());
+    });
+
+    // 30 objects moving diagonally, one SORT update per iteration.
+    let mut tracker = MultiObjectTracker::new(SortParams::default()).unwrap();
+    let mut t = 0.0_f32;
+    c.bench_function("sort_update_30_objects", |b| {
+        b.iter(|| {
+            t += 1.0;
+            let dets: Vec<BBox> = (0..30)
+                .map(|i| {
+                    BBox::new(
+                        i as f32 * 40.0 + t % 20.0,
+                        i as f32 * 15.0 + t % 10.0,
+                        24.0,
+                        24.0,
+                    )
+                })
+                .collect();
+            black_box(tracker.update(&dets));
+        });
+    });
+}
+
 criterion_group!(
     benches,
     bench_imgproc,
     bench_geometry,
-    bench_lk_reused_pyramids
+    bench_lk_reused_pyramids,
+    bench_tracking
 );
 criterion_main!(benches);

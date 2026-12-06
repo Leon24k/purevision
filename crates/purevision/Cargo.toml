@@ -42,6 +42,10 @@ required-features = ["image-interop"]
 name = "video_io"
 required-features = ["mjpeg"]
 
+[[example]]
+name = "track_objects"
+required-features = ["mjpeg"]
+
 [[bench]]
 name = "imgproc_bench"
 harness = false

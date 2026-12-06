@@ -53,6 +53,15 @@ cargo run --release -p purevision --example orb_homography                  # sy
 cargo run --release -p purevision --example orb_homography -- a.png b.png   # align your own images
 ```
 
+## Multi-Object Tracking
+
+```bash
+cargo run --release -p purevision --example track_objects [-- tracks.avi]
+```
+
+Static-camera pipeline: `BackgroundSubtractor` -> `morphology_into(Open)` -> `find_contours` -> `MultiObjectTracker`
+(SORT). Any detector that yields boxes can feed the tracker; IDs persist through short occlusions (`max_age`).
+
 ## Video Files
 
 ```bash
@@ -95,6 +104,8 @@ Hardware smoke test: `cargo test -p purevision-io --features camera -- --ignored
 | FAST-9 + NMS | 0.95 ms |
 | ORB, 500 features, 8 levels | 6.5 ms |
 | LK, 40 points, reused pyramid + FB check | 1.3 ms |
+| Background subtraction | 0.20 ms |
+| SORT update, 30 objects | 0.016 ms |
 
 ## Running Tests, Examples & Benchmarks
 
