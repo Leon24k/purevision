@@ -6,10 +6,13 @@
 //! streams are decoded to `Rgb8` with the pure-Rust `zune-jpeg` decoder (via the `image` crate).
 
 use std::cmp::Reverse;
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use nokhwa::Camera;
-use nokhwa::utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+use nokhwa::utils::{
+    ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
+};
 use purevision_core::{Frame, PixelFormat, Result, Size, VisionError};
 
 use crate::FrameSource;
@@ -24,13 +27,83 @@ const ALL_FORMATS: [FrameFormat; 6] = [
     FrameFormat::MJPEG,
 ];
 
+/// Maximum number of camera modes [`CameraSource::open`] tries before giving up.
+pub const MAX_MODE_PROBES: usize = 6;
+
+/// Sort key for camera modes (smaller is better).
+fn mode_rank(f: &CameraFormat, want: Option<Size>) -> (i64, Reverse<u32>, Reverse<u32>, bool) {
+    let (w, h) = (f.resolution().width(), f.resolution().height());
+    let dist = want.map_or(0, |want| {
+        let dw = i64::from(w) - want.width as i64;
+        let dh = i64::from(h) - want.height as i64;
+        dw * dw + dh * dh
+    });
+    (
+        dist,
+        Reverse(f.frame_rate()),
+        Reverse(w * h),
+        f.format() == FrameFormat::MJPEG,
+    )
+}
+
+/// A camera reported by the operating system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CameraDevice {
+    /// Index to pass as [`CameraConfig::device_index`].
+    pub index: u32,
+    /// Human-readable device name (e.g. `"USB Camera"`).
+    pub name: String,
+    /// Backend-specific description (often the device path or symbolic link).
+    pub description: String,
+}
+
+/// Lists the cameras available through the native OS backend.
+///
+/// Virtual cameras (OBS, screen-sharing tools) are listed too and may refuse to stream when their
+/// host application is not running, so let users pick a device instead of assuming index `0`.
+pub fn list_cameras() -> Result<Vec<CameraDevice>> {
+    ensure_permission()?;
+    Ok(nokhwa::query(ApiBackend::Auto)
+        .map_err(io_err)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, info)| CameraDevice {
+            index: info.index().as_index().unwrap_or(i as u32),
+            name: info.human_name(),
+            description: info.description().to_string(),
+        })
+        .collect())
+}
+
+/// Requests camera access where the OS requires it (macOS / iOS); a no-op elsewhere.
+///
+/// Called automatically by [`list_cameras`] and [`CameraSource::open`]. Blocks for up to 60 s
+/// while the user answers the macOS permission prompt.
+pub fn ensure_permission() -> Result<()> {
+    if nokhwa::nokhwa_check() {
+        return Ok(());
+    }
+    let (tx, rx) = mpsc::channel();
+    nokhwa::nokhwa_initialize(move |granted| {
+        let _ = tx.send(granted);
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(VisionError::Io("camera permission denied".into())),
+        Err(_) => Err(VisionError::Io(
+            "timed out waiting for camera permission".into(),
+        )),
+    }
+}
+
 /// Hardware camera opening options.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CameraConfig {
-    /// Zero-based OS camera index.
+    /// OS camera index, see [`list_cameras`].
     pub device_index: u32,
-    /// Preferred resolution. The closest supported mode is chosen, preferring higher frame rates,
-    /// then uncompressed formats (no decode cost). `None` picks the camera's fastest mode.
+    /// Preferred resolution. The closest supported mode that actually streams is chosen, preferring
+    /// higher frame rates, then uncompressed formats (no decode cost). `None` picks the fastest,
+    /// largest mode.
     pub resolution: Option<Size>,
 }
 
@@ -44,45 +117,59 @@ pub struct CameraSource {
 
 impl CameraSource {
     /// Opens a system camera using the native OS backend and starts streaming.
+    ///
+    /// Modes are ranked by distance to [`CameraConfig::resolution`], then frame rate, then
+    /// resolution, preferring uncompressed formats. Cameras may advertise modes they cannot
+    /// actually stream (e.g. uncompressed HD on a shared USB 2 bus), so up to
+    /// [`MAX_MODE_PROBES`] candidates are tried until one delivers a frame.
     pub fn open(config: CameraConfig) -> Result<Self> {
-        let index = CameraIndex::Index(config.device_index);
+        ensure_permission()?;
         let requested = RequestedFormat::with_formats(
             RequestedFormatType::AbsoluteHighestFrameRate,
             &ALL_FORMATS,
         );
-        let mut camera = Camera::new(index, requested).map_err(io_err)?;
-        let mut chosen = None;
-        if let Some(want) = config.resolution {
-            let best = camera
-                .compatible_camera_formats()
-                .map_err(io_err)?
-                .into_iter()
-                .filter(|f| ALL_FORMATS.contains(&f.format()))
-                .min_by_key(|f| {
-                    let dw = i64::from(f.resolution().width()) - want.width as i64;
-                    let dh = i64::from(f.resolution().height()) - want.height as i64;
-                    let compressed = f.format() == FrameFormat::MJPEG;
-                    (dw * dw + dh * dh, Reverse(f.frame_rate()), compressed)
-                })
-                .ok_or_else(|| VisionError::Io("camera reports no usable formats".into()))?;
-            camera
+        let mut camera =
+            Camera::new(CameraIndex::Index(config.device_index), requested).map_err(io_err)?;
+
+        let mut modes: Vec<CameraFormat> = camera
+            .compatible_camera_formats()
+            .map_err(io_err)?
+            .into_iter()
+            .filter(|f| ALL_FORMATS.contains(&f.format()))
+            .collect();
+        modes.sort_by_key(|f| mode_rank(f, config.resolution));
+        modes.dedup();
+
+        let mut errors = Vec::new();
+        for mode in modes.into_iter().take(MAX_MODE_PROBES) {
+            let attempt = camera
                 .set_camera_requset(RequestedFormat::with_formats(
-                    RequestedFormatType::Exact(best),
+                    RequestedFormatType::Exact(mode),
                     &ALL_FORMATS,
                 ))
-                .map_err(io_err)?;
-            chosen = Some(best);
+                .and_then(|_| camera.open_stream())
+                .and_then(|()| camera.frame().map(drop));
+            match attempt {
+                // Keep `mode`: nokhwa's MSMF backend misreports the frame rate on read-back.
+                Ok(()) => {
+                    return Ok(Self {
+                        camera,
+                        format: mode,
+                        started_at: Instant::now(),
+                        sequence: 0,
+                    });
+                }
+                Err(e) => {
+                    let _ = camera.stop_stream();
+                    errors.push(format!("{mode}: {e}"));
+                }
+            }
         }
-
-        camera.open_stream().map_err(io_err)?;
-        // Prefer the mode we picked: nokhwa's MSMF backend misreports the frame rate on read-back.
-        let format = chosen.unwrap_or_else(|| camera.camera_format());
-        Ok(Self {
-            camera,
-            format,
-            started_at: Instant::now(),
-            sequence: 0,
-        })
+        Err(VisionError::Io(if errors.is_empty() {
+            "camera reports no usable formats".into()
+        } else {
+            format!("no camera mode could stream: {}", errors.join("; "))
+        }))
     }
 
     /// The negotiated camera mode (resolution, stream format, frame rate).
@@ -149,6 +236,9 @@ mod tests {
     #[test]
     #[ignore = "requires a physical camera"]
     fn camera_smoke_test() {
+        for dev in list_cameras().expect("list cameras") {
+            println!("camera {}: {} ({})", dev.index, dev.name, dev.description);
+        }
         let mut cam = CameraSource::open(CameraConfig {
             device_index: std::env::var("PV_CAMERA_INDEX")
                 .ok()

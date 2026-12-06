@@ -49,8 +49,12 @@ fn main() -> Result<()> {
 ## Live Webcam
 
 ```bash
-cargo run --release -p purevision --example live_webcam --features camera [-- <device_index>]
+cargo run --release -p purevision --example live_webcam --features camera [-- <device_index> [max_frames]]
 ```
+
+Available cameras are listed at startup (`list_cameras()`); virtual cameras (OBS, screen-share tools) show
+up too, so pick the device index explicitly. `CameraSource::open` falls back to the next-best mode when a
+camera advertises a mode it cannot actually stream.
 
 Opens the camera on a background thread (`LatestFrameCapture::spawn_with`, camera handles are not `Send`),
 tracks Shi-Tomasi corners with forward-backward-checked Lucas-Kanade, and shows them in a window (`minifb`,

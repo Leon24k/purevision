@@ -2,6 +2,23 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-06
+
+### Added
+- `purevision-io` (`camera` feature): `list_cameras()` / `CameraDevice` to enumerate devices,
+  `ensure_permission()` (macOS camera-access prompt; called automatically), `MAX_MODE_PROBES`.
+- `live_webcam` example prints the available cameras and accepts `[device_index] [max_frames]`.
+- Camera smoke test honours `PV_CAMERA_INDEX`.
+
+### Changed
+- `CameraSource::open` probes ranked candidate modes and keeps the first one that actually delivers a
+  frame. Cameras advertise modes they cannot stream (uncompressed HD on a shared USB 2 bus); these
+  previously failed with `MF_E_HW_MFT_FAILED_START_STREAMING` on Windows.
+- `CameraConfig::resolution: None` now picks the fastest, then largest mode.
+
+### Fixed
+- macOS: `CameraSource::open` failed because camera permission was never requested.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

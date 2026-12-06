@@ -29,7 +29,7 @@ pub mod prelude {
         rgb_to_gray_into, sobel_gradients, sobel_gradients_into, threshold, threshold_into,
     };
     #[cfg(feature = "camera")]
-    pub use purevision_io::{CameraConfig, CameraSource};
+    pub use purevision_io::{CameraConfig, CameraDevice, CameraSource, list_cameras};
     pub use purevision_io::{FrameSink, FrameSource, LatestFrameCapture, SyntheticSource};
     pub use purevision_video::{
         FlowPoint, FpsMeter, LkParams, calc_optical_flow_pyr_lk,

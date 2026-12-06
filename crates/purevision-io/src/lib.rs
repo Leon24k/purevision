@@ -8,7 +8,9 @@ pub mod synthetic;
 pub mod threaded;
 
 #[cfg(feature = "camera")]
-pub use camera::{CameraConfig, CameraSource};
+pub use camera::{
+    CameraConfig, CameraDevice, CameraSource, MAX_MODE_PROBES, ensure_permission, list_cameras,
+};
 pub use source::{FrameSink, FrameSource};
 pub use synthetic::SyntheticSource;
 pub use threaded::LatestFrameCapture;
