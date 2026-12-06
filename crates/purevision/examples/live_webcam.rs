@@ -86,7 +86,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         for y in 0..h {
             canvas.extend(
                 rgb.row(y)
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|p| (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2])),
             );
         }

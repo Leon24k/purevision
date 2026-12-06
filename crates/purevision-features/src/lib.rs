@@ -63,7 +63,11 @@ mod tests {
         let img = checkerboard(80, 16);
         let kps = good_features_to_track(img.as_view(), ShiTomasiParams::default()).unwrap();
         let (kept, descs) = compute_rbrief_descriptors(img.as_view(), &kps);
-        assert!(!kept.is_empty());
+        assert!(
+            kept.len() >= 4,
+            "expected checkerboard corners, got {}",
+            kept.len()
+        );
 
         let matches = match_hamming(&descs, &descs, 10, None);
         assert_eq!(matches.len(), descs.len());

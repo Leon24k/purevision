@@ -232,7 +232,7 @@ mod tests {
         )
         .unwrap();
         let rgb = frame_to_rgb(&nv12).unwrap();
-        for px in rgb.as_raw_slice().chunks_exact(3) {
+        for px in rgb.as_raw_slice().as_chunks::<3>().0 {
             assert!(px[0] >= 250 && px[1] <= 5 && px[2] <= 5, "got {px:?}");
         }
 

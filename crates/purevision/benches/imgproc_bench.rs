@@ -74,7 +74,7 @@ fn bench_imgproc(c: &mut Criterion) {
     let mut rgb = Image::<Rgb8>::new(640, 480).unwrap();
     let yuyv = {
         let mut data = Vec::with_capacity(640 * 480 * 2);
-        for px in gray1.as_raw_slice().chunks_exact(2) {
+        for px in gray1.as_raw_slice().as_chunks::<2>().0 {
             data.extend_from_slice(&[px[0], 128, px[1], 128]);
         }
         Frame::new(data, 640, 480, 640 * 2, PixelFormat::Yuyv, 0, 0).unwrap()

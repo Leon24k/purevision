@@ -6,15 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [features]
 default = ["parallel"]
-parallel = ["dep:rayon", "purevision-imgproc/parallel", "purevision-features/parallel"]
+parallel = ["dep:rayon", "purevision-imgproc/parallel"]
 
 [dependencies]
 purevision-core.workspace = true
 purevision-imgproc.workspace = true
-purevision-features.workspace = true
 rayon = { workspace = true, optional = true }
 
 [lints]

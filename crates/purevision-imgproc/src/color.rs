@@ -91,7 +91,7 @@ pub fn frame_to_gray_into(frame: &Frame, dst: &mut Image<Gray8>) -> Result<()> {
                     let srow = &raw[y * src_stride..];
                     if yuyv {
                         // Packed [Y0, U, Y1, V]: luma sits at every even byte.
-                        for (d, px) in drow[..width].iter_mut().zip(srow.chunks_exact(2)) {
+                        for (d, px) in drow[..width].iter_mut().zip(srow.as_chunks::<2>().0) {
                             *d = px[0];
                         }
                     } else {
@@ -163,7 +163,7 @@ pub fn frame_to_rgb_into(frame: &Frame, dst: &mut Image<Rgb8>) -> Result<()> {
             match format {
                 PixelFormat::Rgb8 => drow.copy_from_slice(&srow[..width * 3]),
                 PixelFormat::Gray8 => {
-                    for (d, &g) in drow.chunks_exact_mut(3).zip(&srow[..width]) {
+                    for (d, &g) in drow.as_chunks_mut::<3>().0.iter_mut().zip(&srow[..width]) {
                         d.fill(g);
                     }
                 }
@@ -173,28 +173,33 @@ pub fn frame_to_rgb_into(frame: &Frame, dst: &mut Image<Rgb8>) -> Result<()> {
                         PixelFormat::Rgba8 => (4, false),
                         _ => (4, true),
                     };
-                    for (d, s) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(n)) {
-                        if swap {
-                            d.copy_from_slice(&[s[2], s[1], s[0]]);
+                    for (d, s) in drow
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(srow.chunks_exact(n))
+                    {
+                        *d = if swap {
+                            [s[2], s[1], s[0]]
                         } else {
-                            d.copy_from_slice(&s[..3]);
-                        }
+                            [s[0], s[1], s[2]]
+                        };
                     }
                 }
                 PixelFormat::Yuyv => {
                     // Each 4-byte macropixel [Y0, U, Y1, V] covers 2 output pixels.
-                    for (x, d) in drow.chunks_exact_mut(3).enumerate() {
+                    for (x, d) in drow.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                         let m = &srow[(x / 2) * 4..(x / 2) * 4 + 4];
                         let luma = if x % 2 == 0 { m[0] } else { m[2] };
-                        d.copy_from_slice(&yuv_to_rgb(luma, m[1], m[3]));
+                        *d = yuv_to_rgb(luma, m[1], m[3]);
                     }
                 }
                 PixelFormat::Nv12 => {
                     // Interleaved UV plane follows the Y plane, one UV row per two Y rows.
                     let uv = &raw[height * src_stride + (y / 2) * src_stride..];
-                    for (x, d) in drow.chunks_exact_mut(3).enumerate() {
+                    for (x, d) in drow.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                         let c = (x / 2) * 2;
-                        d.copy_from_slice(&yuv_to_rgb(srow[x], uv[c], uv[c + 1]));
+                        *d = yuv_to_rgb(srow[x], uv[c], uv[c + 1]);
                     }
                 }
                 PixelFormat::GrayF32 => unreachable!("rejected above"),
