@@ -19,8 +19,8 @@ pub mod warp;
 
 pub use canny::{canny, canny_into};
 pub use color::{
-    bgr_to_gray_into, bgra_to_gray_into, frame_to_gray, frame_to_gray_into, frame_to_rgb,
-    frame_to_rgb_into, rgb_to_gray, rgb_to_gray_into, rgba_to_gray_into,
+    bgr_to_gray_into, bgra_to_gray_into, frame_to_gray, frame_to_gray_into, frame_to_nv12,
+    frame_to_rgb, frame_to_rgb_into, rgb_to_gray, rgb_to_gray_into, rgba_to_gray_into,
 };
 pub use contours::{Contour, find_contours};
 pub use filter::{

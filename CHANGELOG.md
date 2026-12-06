@@ -2,6 +2,20 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- `purevision-io`: video files. `Y4mReader` / `Y4mWriter` (YUV4MPEG2, 4:2:0 and mono, lossless for
+  grayscale) and, behind the `mjpeg` feature (on by default in `purevision`), `MjpegAviReader` /
+  `MjpegAviWriter` (Motion-JPEG in AVI 1.0 with `idx1` index, pure-Rust JPEG). Both interoperate with
+  `ffmpeg` and OpenCV `VideoCapture` / `VideoWriter` (`MJPG`), verified in both directions.
+- `FrameSink::finish` (default no-op) to finalize containers.
+- `purevision-imgproc`: `frame_to_nv12` (BT.601 limited range, any supported frame format).
+- `video_io` example: generate or transcode `.y4m` / `.avi`, optionally writing Canny edges.
+
+### Changed
+- `purevision-io` now depends on `purevision-imgproc`; the `camera` feature implies `mjpeg`.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

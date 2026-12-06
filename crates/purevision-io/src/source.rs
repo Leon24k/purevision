@@ -18,4 +18,11 @@ pub trait FrameSource {
 pub trait FrameSink {
     /// Consumes a single processed frame.
     fn write_frame(&mut self, frame: &Frame) -> Result<()>;
+
+    /// Flushes buffered data and finalizes the output (e.g. container indexes). Idempotent.
+    ///
+    /// File writers also finalize on drop, but only `finish` reports errors.
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
 }

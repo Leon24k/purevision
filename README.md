@@ -53,6 +53,18 @@ cargo run --release -p purevision --example orb_homography                  # sy
 cargo run --release -p purevision --example orb_homography -- a.png b.png   # align your own images
 ```
 
+## Video Files
+
+```bash
+cargo run --release -p purevision --example video_io -- out.avi                  # synthetic -> MJPEG AVI
+cargo run --release -p purevision --example video_io -- in.avi out.y4m edges     # Canny edges, lossless Y4M
+```
+
+`Y4mReader`/`Y4mWriter` (raw YUV 4:2:0 or mono) and `MjpegAviReader`/`MjpegAviWriter` (`mjpeg` feature) are plain
+`FrameSource`/`FrameSink`s, so they plug into the same loop as cameras. Files open in `ffmpeg`, VLC and OpenCV;
+`.avi` files written by OpenCV's `VideoWriter` with fourcc `MJPG` read back. Other codecs (H.264, VP9) are out of
+scope: transcode with `ffmpeg -i in.mp4 -c:v mjpeg -q:v 3 out.avi` or `-pix_fmt yuv420p out.y4m`.
+
 ## Live Webcam
 
 ```bash

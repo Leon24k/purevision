@@ -10,10 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["simd", "parallel", "image-interop"]
+default = ["simd", "parallel", "image-interop", "mjpeg"]
 simd = ["purevision-imgproc/simd"]
 parallel = ["purevision-imgproc/parallel", "purevision-features/parallel", "purevision-video/parallel"]
 image-interop = ["purevision-core/image-interop"]
+mjpeg = ["purevision-io/mjpeg"]
 camera = ["purevision-io/camera"]
 
 [dependencies]
@@ -36,6 +37,10 @@ required-features = ["camera"]
 [[example]]
 name = "orb_homography"
 required-features = ["image-interop"]
+
+[[example]]
+name = "video_io"
+required-features = ["mjpeg"]
 
 [[bench]]
 name = "imgproc_bench"

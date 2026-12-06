@@ -31,7 +31,11 @@ pub mod prelude {
     };
     #[cfg(feature = "camera")]
     pub use purevision_io::{CameraConfig, CameraDevice, CameraSource, list_cameras};
-    pub use purevision_io::{FrameSink, FrameSource, LatestFrameCapture, SyntheticSource};
+    pub use purevision_io::{
+        FrameSink, FrameSource, LatestFrameCapture, SyntheticSource, Y4mReader, Y4mWriter,
+    };
+    #[cfg(feature = "mjpeg")]
+    pub use purevision_io::{MjpegAviReader, MjpegAviWriter};
     pub use purevision_video::{
         FlowPoint, FpsMeter, LkParams, calc_optical_flow_pyr_lk,
         calc_optical_flow_pyr_lk_from_pyramids,

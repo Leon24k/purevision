@@ -11,10 +11,13 @@ categories.workspace = true
 
 [features]
 default = []
-camera = ["dep:nokhwa", "dep:image"]
+# Motion-JPEG AVI reader/writer (pure-Rust JPEG via `image`).
+mjpeg = ["dep:image"]
+camera = ["dep:nokhwa", "mjpeg"]
 
 [dependencies]
 purevision-core.workspace = true
+purevision-imgproc.workspace = true
 nokhwa = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 
