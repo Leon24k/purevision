@@ -416,8 +416,14 @@ impl<R: Read + Seek> FrameSource for MjpegAviReader<R> {
             if u64::from(len) > self.movi_end - pos {
                 return Err(bad("frame chunk exceeds movi list"));
             }
-            self.buf.resize(len as usize, 0);
-            self.reader.read_exact(&mut self.buf).map_err(io)?;
+            // Grow only as bytes arrive, so a lying chunk size cannot force a huge allocation.
+            self.buf.clear();
+            let got = Read::take(&mut self.reader, u64::from(len))
+                .read_to_end(&mut self.buf)
+                .map_err(io)?;
+            if got != len as usize {
+                return Err(bad("truncated frame chunk"));
+            }
             if len & 1 == 1 {
                 self.reader.seek(SeekFrom::Current(1)).map_err(io)?;
             }

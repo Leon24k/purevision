@@ -81,7 +81,8 @@ impl<R: BufRead> Y4mReader<R> {
                 _ => {} // interlacing, aspect ratio, comments, extensions: ignored
             }
         }
-        if w == 0 || h == 0 || w > 1 << 16 || h > 1 << 16 {
+        // Bound the per-frame allocation a header can request (2^26 px = 64 MP, beyond 8K).
+        if w == 0 || h == 0 || w > 1 << 16 || h > 1 << 16 || w * h > 1 << 26 {
             return Err(bad(format!("invalid frame size {w}x{h}")));
         }
         Ok(Self {

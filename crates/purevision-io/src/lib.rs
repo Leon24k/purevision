@@ -174,6 +174,8 @@ mod tests {
         assert!(Y4mReader::new(&b"P5 1 1 255\n"[..]).is_err());
         assert!(Y4mReader::new(&b"YUV4MPEG2 W0 H2 F30:1\n"[..]).is_err());
         assert!(Y4mReader::new(&b"YUV4MPEG2 W4 H2 F30:1 C444\n"[..]).is_err());
+        // Huge declared size must be rejected before allocating a frame.
+        assert!(Y4mReader::new(&b"YUV4MPEG2 W65536 H65536 F30:1\n"[..]).is_err());
         // Header ok, frame payload truncated.
         let mut r = Y4mReader::new(&b"YUV4MPEG2 W4 H2 F30:1 Cmono\nFRAME\n\x01\x02"[..]).unwrap();
         assert!(r.next_frame().is_err());
@@ -250,10 +252,13 @@ mod tests {
             let mut w = MjpegAviWriter::new(Cursor::new(&mut bytes), 30.0, 80).unwrap();
             w.write_frame(&gray_frame(16, 16, 0)).unwrap();
         }
+        // Truncated inside the first frame chunk.
+        let movi = bytes.windows(4).position(|w| w == b"movi").unwrap();
+        let mut r = MjpegAviReader::new(Cursor::new(&bytes[..movi + 20])).unwrap();
+        assert!(r.next_frame().is_err());
         // Truncated inside the headers.
         assert!(MjpegAviReader::new(Cursor::new(&bytes[..100])).is_err());
         // Corrupt JPEG payload: headers parse, decoding fails cleanly.
-        let movi = bytes.windows(4).position(|w| w == b"movi").unwrap();
         for b in &mut bytes[movi + 12..movi + 40] {
             *b = 0xAB;
         }
