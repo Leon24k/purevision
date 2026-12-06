@@ -51,6 +51,46 @@ fn bench_imgproc(c: &mut Criterion) {
     .map(|kp| kp.pt)
     .collect();
 
+    c.bench_function("morph_open_r2_640x480", |b| {
+        b.iter(|| {
+            morphology_into(black_box(gray1.as_view()), &mut dst, MorphOp::Open, 2).unwrap();
+        });
+    });
+
+    let mut half = Image::<Gray8>::new(320, 240).unwrap();
+    c.bench_function("resize_bilinear_640x480_to_320x240", |b| {
+        b.iter(|| {
+            resize_into(
+                black_box(gray1.as_view()),
+                &mut half,
+                320,
+                240,
+                Interpolation::Bilinear,
+            )
+            .unwrap();
+        });
+    });
+
+    let mut rgb = Image::<Rgb8>::new(640, 480).unwrap();
+    let yuyv = {
+        let mut data = Vec::with_capacity(640 * 480 * 2);
+        for px in gray1.as_raw_slice().chunks_exact(2) {
+            data.extend_from_slice(&[px[0], 128, px[1], 128]);
+        }
+        Frame::new(data, 640, 480, 640 * 2, PixelFormat::Yuyv, 0, 0).unwrap()
+    };
+    c.bench_function("yuyv_to_rgb_640x480", |b| {
+        b.iter(|| frame_to_rgb_into(black_box(&yuyv), &mut rgb).unwrap());
+    });
+
+    c.bench_function("orb_500_640x480", |b| {
+        b.iter(|| {
+            let out =
+                detect_and_compute_orb(black_box(gray1.as_view()), OrbParams::default()).unwrap();
+            black_box(out)
+        });
+    });
+
     c.bench_function("pyr_lk_40pts_640x480", |b| {
         b.iter(|| {
             let flow = calc_optical_flow_pyr_lk(
@@ -65,5 +105,38 @@ fn bench_imgproc(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_imgproc);
+fn bench_lk_reused_pyramids(c: &mut Criterion) {
+    let mut src = SyntheticSource::new(640, 480, 60.0).unwrap();
+    let gray1 = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
+    let gray2 = frame_to_gray(&src.next_frame().unwrap().unwrap()).unwrap();
+    let pts: Vec<Point2f> = good_features_to_track(
+        gray1.as_view(),
+        ShiTomasiParams {
+            max_corners: 40,
+            ..ShiTomasiParams::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|kp| kp.pt)
+    .collect();
+    let prev_pyr = build_gaussian_pyramid(gray1.as_view(), 3).unwrap();
+    let mut next_pyr = Vec::new();
+
+    // Steady-state video cost: one pyramid build (next frame) + tracking, forward-backward checked.
+    c.bench_function("pyr_lk_40pts_fb_reused_pyramid_640x480", |b| {
+        b.iter(|| {
+            build_gaussian_pyramid_into(black_box(gray2.as_view()), 3, &mut next_pyr).unwrap();
+            let params = LkParams {
+                fb_max_error: Some(1.0),
+                ..LkParams::default()
+            };
+            black_box(
+                calc_optical_flow_pyr_lk_from_pyramids(&prev_pyr, &next_pyr, &pts, params).unwrap(),
+            )
+        });
+    });
+}
+
+criterion_group!(benches, bench_imgproc, bench_lk_reused_pyramids);
 criterion_main!(benches);

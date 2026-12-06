@@ -3,54 +3,107 @@
 use purevision_core::{Gray8, Image, ImageView, Result, VisionError};
 
 use crate::filter::clamp_index;
+use crate::rows::for_each_row;
 
-/// Downsamples `src` by a factor of 2 using a separable `[1, 4, 6, 4, 1] / 16` Gaussian filter.
-pub fn pyr_down(src: ImageView<'_, Gray8>) -> Result<Image<Gray8>> {
+/// Downsamples `src` by a factor of 2 into `dst` using a separable `[1, 4, 6, 4, 1] / 16` Gaussian filter.
+///
+/// `dst` is resized to `ceil(w / 2) x ceil(h / 2)`, reusing its allocation when possible.
+pub fn pyr_down_into(src: ImageView<'_, Gray8>, dst: &mut Image<Gray8>) -> Result<()> {
     let sw = src.width();
     let sh = src.height();
     let dw = sw.div_ceil(2);
     let dh = sh.div_ceil(2);
 
-    // Horizontal pass into `dw x sh` intermediate f32 buffer (only evaluating even columns)
+    // Horizontal pass into a `dw x sh` f32 buffer (only even columns are evaluated).
     let mut temp = vec![0.0_f32; dw * sh];
-    for y in 0..sh {
-        let srow = src.row(y);
-        let trow = &mut temp[y * dw..(y + 1) * dw];
-        for (dx, out) in trow.iter_mut().enumerate().take(dw) {
-            let cx = (dx * 2) as isize;
-            let v0 = f32::from(srow[clamp_index(cx - 2, sw)]);
-            let v1 = f32::from(srow[clamp_index(cx - 1, sw)]);
-            let v2 = f32::from(srow[clamp_index(cx, sw)]);
-            let v3 = f32::from(srow[clamp_index(cx + 1, sw)]);
-            let v4 = f32::from(srow[clamp_index(cx + 2, sw)]);
-            *out = (v0 + 4.0 * v1 + 6.0 * v2 + 4.0 * v3 + v4) * (1.0 / 16.0);
-        }
-    }
+    for_each_row(
+        &mut temp,
+        dw,
+        sh,
+        || (),
+        |(), y, trow| {
+            let srow = src.row(y);
+            let at = |x: isize| f32::from(srow[clamp_index(x, sw)]);
+            for (dx, out) in trow.iter_mut().enumerate() {
+                let cx = (dx * 2) as isize;
+                *out =
+                    (at(cx - 2) + 4.0 * at(cx - 1) + 6.0 * at(cx) + 4.0 * at(cx + 1) + at(cx + 2))
+                        * (1.0 / 16.0);
+            }
+        },
+    );
 
-    // Vertical pass evaluating even rows
-    let mut dst = Image::<Gray8>::new(dw, dh)?;
-    for dy in 0..dh {
-        let cy = (dy * 2) as isize;
-        let y0 = clamp_index(cy - 2, sh);
-        let y1 = clamp_index(cy - 1, sh);
-        let y2 = clamp_index(cy, sh);
-        let y3 = clamp_index(cy + 1, sh);
-        let y4 = clamp_index(cy + 2, sh);
+    // Vertical pass evaluating even rows.
+    dst.resize_or_alloc(dw, dh)?;
+    let stride = dst.stride();
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        dh,
+        || (),
+        |(), dy, drow| {
+            let cy = (dy * 2) as isize;
+            let r = |o: isize| {
+                let y = clamp_index(cy + o, sh);
+                &temp[y * dw..(y + 1) * dw]
+            };
+            let (r0, r1, r2, r3, r4) = (r(-2), r(-1), r(0), r(1), r(2));
+            for (dx, d) in drow[..dw].iter_mut().enumerate() {
+                let v =
+                    (r0[dx] + 4.0 * r1[dx] + 6.0 * r2[dx] + 4.0 * r3[dx] + r4[dx]) * (1.0 / 16.0);
+                *d = (v + 0.5) as u8;
+            }
+        },
+    );
+    Ok(())
+}
 
-        let r0 = &temp[y0 * dw..(y0 + 1) * dw];
-        let r1 = &temp[y1 * dw..(y1 + 1) * dw];
-        let r2 = &temp[y2 * dw..(y2 + 1) * dw];
-        let r3 = &temp[y3 * dw..(y3 + 1) * dw];
-        let r4 = &temp[y4 * dw..(y4 + 1) * dw];
-
-        let drow = dst.row_mut(dy);
-        for dx in 0..dw {
-            let v = (r0[dx] + 4.0 * r1[dx] + 6.0 * r2[dx] + 4.0 * r3[dx] + r4[dx]) * (1.0 / 16.0);
-            drow[dx] = v.round().clamp(0.0, 255.0) as u8;
-        }
-    }
-
+/// Allocates and downsamples `src` by a factor of 2. See [`pyr_down_into`].
+pub fn pyr_down(src: ImageView<'_, Gray8>) -> Result<Image<Gray8>> {
+    let mut dst = Image::<Gray8>::new(1, 1)?;
+    pyr_down_into(src, &mut dst)?;
     Ok(dst)
+}
+
+/// Builds a Gaussian pyramid with up to `levels` images into `pyramid` (level 0 is a copy of `src`),
+/// reusing the existing level allocations. Stops early once a level would be smaller than 2x2.
+///
+/// Keep the `Vec` alive across frames in real-time loops to make pyramid construction allocation-free.
+pub fn build_gaussian_pyramid_into(
+    src: ImageView<'_, Gray8>,
+    levels: usize,
+    pyramid: &mut Vec<Image<Gray8>>,
+) -> Result<()> {
+    if levels == 0 {
+        return Err(VisionError::InvalidParameter {
+            name: "levels",
+            reason: "must be at least 1",
+        });
+    }
+    if pyramid.is_empty() {
+        pyramid.push(Image::new(1, 1)?);
+    }
+    let base = &mut pyramid[0];
+    base.resize_or_alloc(src.width(), src.height())?;
+    for y in 0..src.height() {
+        base.row_mut(y).copy_from_slice(src.row(y));
+    }
+
+    let mut built = 1;
+    while built < levels {
+        let prev = &pyramid[built - 1];
+        if prev.width() < 2 || prev.height() < 2 {
+            break;
+        }
+        if pyramid.len() == built {
+            pyramid.push(Image::new(1, 1)?);
+        }
+        let (done, rest) = pyramid.split_at_mut(built);
+        pyr_down_into(done[built - 1].as_view(), &mut rest[0])?;
+        built += 1;
+    }
+    pyramid.truncate(built);
+    Ok(())
 }
 
 /// Builds a multi-scale Gaussian pyramid with `levels` images (level 0 is a copy of `src`).
@@ -58,22 +111,7 @@ pub fn build_gaussian_pyramid(
     src: ImageView<'_, Gray8>,
     levels: usize,
 ) -> Result<Vec<Image<Gray8>>> {
-    if levels == 0 {
-        return Err(VisionError::InvalidParameter {
-            name: "levels",
-            reason: "must be at least 1",
-        });
-    }
     let mut pyramid = Vec::with_capacity(levels);
-    pyramid.push(src.to_owned_image());
-
-    for _ in 1..levels {
-        let prev = pyramid.last().expect("pyramid non-empty");
-        if prev.width() < 2 || prev.height() < 2 {
-            break;
-        }
-        pyramid.push(pyr_down(prev.as_view())?);
-    }
-
+    build_gaussian_pyramid_into(src, levels, &mut pyramid)?;
     Ok(pyramid)
 }

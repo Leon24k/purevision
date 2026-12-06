@@ -23,6 +23,12 @@ purevision-io.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# Window for the live webcam example only; the library itself stays headless.
+minifb = "0.29"
+
+[[example]]
+name = "live_webcam"
+required-features = ["camera"]
 
 [[bench]]
 name = "imgproc_bench"

@@ -4,11 +4,14 @@ pub mod fps;
 pub mod optical_flow;
 
 pub use fps::FpsMeter;
-pub use optical_flow::{FlowPoint, LkParams, calc_optical_flow_pyr_lk};
+pub use optical_flow::{
+    FlowPoint, LkParams, calc_optical_flow_pyr_lk, calc_optical_flow_pyr_lk_from_pyramids,
+};
 
 #[cfg(test)]
 mod tests {
-    use purevision_core::{Gray8, Image, Point2f};
+    use purevision_core::{Gray8, Image, Point2f, Rect};
+    use purevision_imgproc::build_gaussian_pyramid;
 
     use super::*;
 
@@ -55,5 +58,78 @@ mod tests {
                 "expected shift ~(5.0, -3.0), got ({dx:.2}, {dy:.2})"
             );
         }
+    }
+
+    #[test]
+    fn pyramid_api_matches_convenience_api_and_fb_check_rejects_bad_tracks() {
+        let prev = draw_textured_square(128, 128, 60, 60);
+        let next = draw_textured_square(128, 128, 64, 62);
+        // One textured point, one point on the flat background (untrackable / unstable).
+        let pts = [Point2f::new(58.0, 61.0), Point2f::new(8.0, 120.0)];
+        let params = LkParams {
+            win_radius: 9,
+            fb_max_error: Some(0.5),
+            ..LkParams::default()
+        };
+
+        let a = calc_optical_flow_pyr_lk(prev.as_view(), next.as_view(), &pts, params).unwrap();
+        let pp = build_gaussian_pyramid(prev.as_view(), 3).unwrap();
+        let np = build_gaussian_pyramid(next.as_view(), 3).unwrap();
+        let b = calc_optical_flow_pyr_lk_from_pyramids(&pp, &np, &pts, params).unwrap();
+        assert_eq!(a, b);
+
+        assert!(a[0].status, "textured point must survive the FB check");
+        assert!((a[0].next.x - 62.0).abs() < 0.5 && (a[0].next.y - 63.0).abs() < 0.5);
+        assert!(!a[1].status, "flat-background point must be rejected");
+
+        // A zero-tolerance FB check rejects even the good track: proves the check is applied.
+        let strict = LkParams {
+            fb_max_error: Some(0.0),
+            ..params
+        };
+        let c = calc_optical_flow_pyr_lk_from_pyramids(&pp, &np, &pts[..1], strict).unwrap();
+        assert!(!c[0].status);
+    }
+
+    #[test]
+    fn lk_on_strided_roi_matches_packed_copy() {
+        let prev = draw_textured_square(128, 128, 60, 60);
+        let next = draw_textured_square(128, 128, 63, 58);
+        let roi = Rect::new(20, 20, 90, 90);
+        let (pv, nv) = (
+            prev.as_view().subview(roi).unwrap(),
+            next.as_view().subview(roi).unwrap(),
+        );
+        let pts = [Point2f::new(40.0, 40.0)];
+        let a = calc_optical_flow_pyr_lk(pv, nv, &pts, LkParams::default()).unwrap();
+        let b = calc_optical_flow_pyr_lk(
+            pv.to_owned_image().as_view(),
+            nv.to_owned_image().as_view(),
+            &pts,
+            LkParams::default(),
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        assert!(a[0].status);
+    }
+
+    #[test]
+    fn point_near_border_still_tracks_when_coarse_levels_fail() {
+        // At level 2 (32x32) a 7px-radius window does not fit around x=14; level 0 must still track.
+        let prev = draw_textured_square(128, 128, 20, 64);
+        let next = draw_textured_square(128, 128, 22, 64);
+        let flow = calc_optical_flow_pyr_lk(
+            prev.as_view(),
+            next.as_view(),
+            &[Point2f::new(14.0, 64.0)],
+            LkParams::default(),
+        )
+        .unwrap();
+        assert!(flow[0].status);
+        assert!(
+            (flow[0].next.x - 16.0).abs() < 0.5,
+            "got {:?}",
+            flow[0].next
+        );
     }
 }

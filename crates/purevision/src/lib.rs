@@ -16,17 +16,23 @@ pub mod prelude {
         PixelFormat, Point2f, Point2i, Rect, Result, Rgb8, Rgba8, Size, VisionError,
     };
     pub use purevision_features::{
-        BinaryDescriptor, DescriptorMatch, KeyPoint, ShiTomasiParams, compute_rbrief_descriptors,
-        detect_fast, good_features_to_track, match_hamming,
+        BinaryDescriptor, DescriptorMatch, KeyPoint, OrbParams, ShiTomasiParams,
+        compute_rbrief_descriptors, detect_and_compute_orb, detect_fast, good_features_to_track,
+        match_hamming,
     };
     pub use purevision_imgproc::{
-        Contour, ThresholdMode, box_blur, box_blur_into, build_gaussian_pyramid, canny, canny_into,
-        find_contours, frame_to_gray, frame_to_gray_into, gaussian_blur, gaussian_blur_into,
-        otsu_threshold_into, otsu_threshold_value, pyr_down, rgb_to_gray, rgb_to_gray_into,
-        sobel_gradients, threshold, threshold_into,
+        Contour, Interpolation, MorphOp, ThresholdMode, box_blur, box_blur_into,
+        build_gaussian_pyramid, build_gaussian_pyramid_into, canny, canny_into, dilate, erode,
+        find_contours, frame_to_gray, frame_to_gray_into, frame_to_rgb, frame_to_rgb_into,
+        gaussian_blur, gaussian_blur_into, morphology, morphology_into, otsu_threshold_into,
+        otsu_threshold_value, pyr_down, pyr_down_into, resize, resize_into, rgb_to_gray,
+        rgb_to_gray_into, sobel_gradients, sobel_gradients_into, threshold, threshold_into,
     };
     #[cfg(feature = "camera")]
     pub use purevision_io::{CameraConfig, CameraSource};
     pub use purevision_io::{FrameSink, FrameSource, LatestFrameCapture, SyntheticSource};
-    pub use purevision_video::{FlowPoint, FpsMeter, LkParams, calc_optical_flow_pyr_lk};
+    pub use purevision_video::{
+        FlowPoint, FpsMeter, LkParams, calc_optical_flow_pyr_lk,
+        calc_optical_flow_pyr_lk_from_pyramids,
+    };
 }

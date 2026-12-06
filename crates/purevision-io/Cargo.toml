@@ -9,11 +9,12 @@ repository.workspace = true
 
 [features]
 default = []
-camera = ["dep:nokhwa"]
+camera = ["dep:nokhwa", "dep:image"]
 
 [dependencies]
 purevision-core.workspace = true
 nokhwa = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 
 [lints]
 workspace = true

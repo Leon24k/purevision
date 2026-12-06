@@ -51,4 +51,35 @@ mod tests {
         assert_eq!(frame.width(), 64);
         cap.stop();
     }
+
+    #[test]
+    fn spawn_with_reports_open_errors_and_runs_non_send_sources() {
+        // `Rc` makes the source `!Send`; it must still work because it is built on the worker.
+        struct NotSend(SyntheticSource, std::marker::PhantomData<std::rc::Rc<()>>);
+        impl FrameSource for NotSend {
+            fn next_frame(&mut self) -> purevision_core::Result<Option<purevision_core::Frame>> {
+                self.0.next_frame()
+            }
+            fn size(&self) -> purevision_core::Size {
+                self.0.size()
+            }
+            fn pixel_format(&self) -> PixelFormat {
+                self.0.pixel_format()
+            }
+        }
+        let err = LatestFrameCapture::spawn_with(|| -> purevision_core::Result<SyntheticSource> {
+            Err(purevision_core::VisionError::Io("no such camera".into()))
+        });
+        assert!(err.is_err());
+
+        let cap = LatestFrameCapture::spawn_with(|| {
+            Ok(NotSend(
+                SyntheticSource::new(32, 32, 60.0)?.with_max_frames(3),
+                std::marker::PhantomData,
+            ))
+        })
+        .unwrap();
+        let frame = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(frame.is_some());
+    }
 }

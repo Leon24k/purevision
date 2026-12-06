@@ -1,27 +1,46 @@
 //! Fast color-space conversions supporting packed RGB/BGR/RGBA/BGRA and camera YUYV/NV12 formats.
 
 use purevision_core::{
-    Bgr8, Bgra8, Frame, Gray8, Image, ImageView, PixelFormat, Result, Rgb8, Rgba8, VisionError,
+    Bgr8, Bgra8, Frame, Gray8, Image, ImageView, Pixel, PixelFormat, Result, Rgb8, Rgba8,
+    VisionError,
 };
+
+use crate::rows::for_each_row;
+
+/// BT.601 fixed-point luma from a pixel whose red / blue channels sit at offsets `R` / `B`.
+fn packed_to_gray_into<P, const R: usize, const B: usize>(
+    src: ImageView<'_, P>,
+    dst: &mut Image<Gray8>,
+) -> Result<()>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let (width, height) = (src.width(), src.height());
+    dst.resize_or_alloc(width, height)?;
+    let stride = dst.stride();
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        height,
+        || (),
+        |(), y, drow| {
+            for (d, px) in drow[..width]
+                .iter_mut()
+                .zip(src.row(y).chunks_exact(P::CHANNELS))
+            {
+                let r = u32::from(px[R]);
+                let g = u32::from(px[1]);
+                let b = u32::from(px[B]);
+                *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+            }
+        },
+    );
+    Ok(())
+}
 
 /// Converts an `Rgb8` view to grayscale using BT.601 fixed-point luma weights into `dst`.
 pub fn rgb_to_gray_into(src: ImageView<'_, Rgb8>, dst: &mut Image<Gray8>) -> Result<()> {
-    dst.resize_or_alloc(src.width(), src.height())?;
-    let width = src.width();
-    let height = src.height();
-
-    for y in 0..height {
-        let srow = src.row(y);
-        let drow = dst.row_mut(y);
-        for (x, d) in drow.iter_mut().enumerate().take(width) {
-            let base = x * 3;
-            let r = u32::from(srow[base]);
-            let g = u32::from(srow[base + 1]);
-            let b = u32::from(srow[base + 2]);
-            *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
-        }
-    }
-    Ok(())
+    packed_to_gray_into::<_, 0, 2>(src, dst)
 }
 
 /// Allocates and converts an `Rgb8` view to `Image<Gray8>`.
@@ -33,107 +52,53 @@ pub fn rgb_to_gray(src: ImageView<'_, Rgb8>) -> Result<Image<Gray8>> {
 
 /// Converts a `Bgr8` view to grayscale into `dst`.
 pub fn bgr_to_gray_into(src: ImageView<'_, Bgr8>, dst: &mut Image<Gray8>) -> Result<()> {
-    dst.resize_or_alloc(src.width(), src.height())?;
-    let width = src.width();
-    let height = src.height();
-
-    for y in 0..height {
-        let srow = src.row(y);
-        let drow = dst.row_mut(y);
-        for (x, d) in drow.iter_mut().enumerate().take(width) {
-            let base = x * 3;
-            let b = u32::from(srow[base]);
-            let g = u32::from(srow[base + 1]);
-            let r = u32::from(srow[base + 2]);
-            *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
-        }
-    }
-    Ok(())
+    packed_to_gray_into::<_, 2, 0>(src, dst)
 }
 
 /// Converts an `Rgba8` view to grayscale into `dst`.
 pub fn rgba_to_gray_into(src: ImageView<'_, Rgba8>, dst: &mut Image<Gray8>) -> Result<()> {
-    dst.resize_or_alloc(src.width(), src.height())?;
-    let width = src.width();
-    let height = src.height();
-
-    for y in 0..height {
-        let srow = src.row(y);
-        let drow = dst.row_mut(y);
-        for (x, d) in drow.iter_mut().enumerate().take(width) {
-            let base = x * 4;
-            let r = u32::from(srow[base]);
-            let g = u32::from(srow[base + 1]);
-            let b = u32::from(srow[base + 2]);
-            *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
-        }
-    }
-    Ok(())
+    packed_to_gray_into::<_, 0, 2>(src, dst)
 }
 
 /// Converts a `Bgra8` view to grayscale into `dst`.
 pub fn bgra_to_gray_into(src: ImageView<'_, Bgra8>, dst: &mut Image<Gray8>) -> Result<()> {
-    dst.resize_or_alloc(src.width(), src.height())?;
-    let width = src.width();
-    let height = src.height();
-
-    for y in 0..height {
-        let srow = src.row(y);
-        let drow = dst.row_mut(y);
-        for (x, d) in drow.iter_mut().enumerate().take(width) {
-            let base = x * 4;
-            let b = u32::from(srow[base]);
-            let g = u32::from(srow[base + 1]);
-            let r = u32::from(srow[base + 2]);
-            *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
-        }
-    }
-    Ok(())
+    packed_to_gray_into::<_, 2, 0>(src, dst)
 }
 
 /// Extracts luma (Y channel) directly from a runtime-typed [`Frame`] into `dst`.
 ///
-/// Supports `Gray8`, `Rgb8`, `Bgr8`, `Rgba8`, `Bgra8`, `Yuyv`, and `Nv12`.
+/// Supports `Gray8`, `Rgb8`, `Bgr8`, `Rgba8`, `Bgra8`, `Yuyv`, and `Nv12`. For YUV formats the
+/// Y plane is copied as-is (no range expansion), which is the cheapest path for camera frames.
 pub fn frame_to_gray_into(frame: &Frame, dst: &mut Image<Gray8>) -> Result<()> {
-    let width = frame.width();
-    let height = frame.height();
-
+    let (width, height) = (frame.width(), frame.height());
     match frame.format() {
-        PixelFormat::Gray8 => {
-            let view = frame.as_gray_view()?;
-            dst.resize_or_alloc(width, height)?;
-            for y in 0..height {
-                dst.row_mut(y).copy_from_slice(view.row(y));
-            }
-            Ok(())
-        }
         PixelFormat::Rgb8 => rgb_to_gray_into(frame.as_rgb_view()?, dst),
         PixelFormat::Bgr8 => bgr_to_gray_into(frame.as_bgr_view()?, dst),
         PixelFormat::Rgba8 => rgba_to_gray_into(frame.as_rgba_view()?, dst),
         PixelFormat::Bgra8 => bgra_to_gray_into(frame.as_bgra_view()?, dst),
-        PixelFormat::Yuyv => {
-            // Packed [Y0, U, Y1, V]: luma sits at every even byte index.
-            dst.resize_or_alloc(width, height)?;
-            let stride = frame.stride_bytes();
+        PixelFormat::Gray8 | PixelFormat::Nv12 | PixelFormat::Yuyv => {
+            let yuyv = frame.format() == PixelFormat::Yuyv;
+            let src_stride = frame.stride_bytes();
             let raw = frame.data();
-            for y in 0..height {
-                let srow = &raw[y * stride..y * stride + width * 2];
-                let drow = dst.row_mut(y);
-                for (x, d) in drow.iter_mut().enumerate().take(width) {
-                    *d = srow[x * 2];
-                }
-            }
-            Ok(())
-        }
-        PixelFormat::Nv12 => {
-            // Semi-planar Y followed by UV: Y plane is directly the first height*stride bytes.
             dst.resize_or_alloc(width, height)?;
-            let stride = frame.stride_bytes();
-            let raw = frame.data();
-            for y in 0..height {
-                let srow = &raw[y * stride..y * stride + width];
-                dst.row_mut(y).copy_from_slice(srow);
-            }
+            let stride = dst.stride();
+            for_each_row(
+                dst.as_raw_slice_mut(),
+                stride,
+                height,
+                || (),
+                |(), y, drow| {
+                    let srow = &raw[y * src_stride..];
+                    if yuyv {
+                        // Packed [Y0, U, Y1, V]: luma sits at every even byte.
+                        for (d, px) in drow[..width].iter_mut().zip(srow.chunks_exact(2)) {
+                            *d = px[0];
+                        }
+                    } else {
+                        drow[..width].copy_from_slice(&srow[..width]);
+                    }
+                },
+            );
             Ok(())
         }
         other @ PixelFormat::GrayF32 => Err(VisionError::UnsupportedFormat(other)),
@@ -144,5 +109,104 @@ pub fn frame_to_gray_into(frame: &Frame, dst: &mut Image<Gray8>) -> Result<()> {
 pub fn frame_to_gray(frame: &Frame) -> Result<Image<Gray8>> {
     let mut dst = Image::<Gray8>::new(frame.width(), frame.height())?;
     frame_to_gray_into(frame, &mut dst)?;
+    Ok(dst)
+}
+
+/// BT.601 limited-range ("TV range", the usual webcam YUYV/NV12 encoding) YUV to RGB.
+#[inline]
+fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    let c = 298 * (i32::from(y) - 16);
+    let d = i32::from(u) - 128;
+    let e = i32::from(v) - 128;
+    let clamp = |x: i32| ((x + 128) >> 8).clamp(0, 255) as u8;
+    [
+        clamp(c + 409 * e),
+        clamp(c - 100 * d - 208 * e),
+        clamp(c + 516 * d),
+    ]
+}
+
+/// Converts any supported [`Frame`] into packed `Rgb8` (for display, encoding, or color processing).
+///
+/// Supports `Gray8`, `Rgb8`, `Bgr8`, `Rgba8`, `Bgra8`, `Yuyv`, and `Nv12` (BT.601 limited range).
+///
+/// ```
+/// use purevision_core::{Frame, Image, PixelFormat, Rgb8};
+/// use purevision_imgproc::frame_to_rgb_into;
+///
+/// // 2x1 YUYV frame: one white and one black pixel.
+/// let frame = Frame::new(vec![235, 128, 16, 128], 2, 1, 4, PixelFormat::Yuyv, 0, 0)?;
+/// let mut rgb = Image::<Rgb8>::new(2, 1)?;
+/// frame_to_rgb_into(&frame, &mut rgb)?;
+/// assert_eq!(rgb.row(0), &[255, 255, 255, 0, 0, 0]);
+/// # Ok::<(), purevision_core::VisionError>(())
+/// ```
+pub fn frame_to_rgb_into(frame: &Frame, dst: &mut Image<Rgb8>) -> Result<()> {
+    let (width, height) = (frame.width(), frame.height());
+    let format = frame.format();
+    if format == PixelFormat::GrayF32 {
+        return Err(VisionError::UnsupportedFormat(format));
+    }
+    let src_stride = frame.stride_bytes();
+    let raw = frame.data();
+    dst.resize_or_alloc(width, height)?;
+    let stride = dst.stride();
+
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        height,
+        || (),
+        |(), y, drow| {
+            let drow = &mut drow[..width * 3];
+            let srow = &raw[y * src_stride..];
+            match format {
+                PixelFormat::Rgb8 => drow.copy_from_slice(&srow[..width * 3]),
+                PixelFormat::Gray8 => {
+                    for (d, &g) in drow.chunks_exact_mut(3).zip(&srow[..width]) {
+                        d.fill(g);
+                    }
+                }
+                PixelFormat::Bgr8 | PixelFormat::Rgba8 | PixelFormat::Bgra8 => {
+                    let (n, swap) = match format {
+                        PixelFormat::Bgr8 => (3, true),
+                        PixelFormat::Rgba8 => (4, false),
+                        _ => (4, true),
+                    };
+                    for (d, s) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(n)) {
+                        if swap {
+                            d.copy_from_slice(&[s[2], s[1], s[0]]);
+                        } else {
+                            d.copy_from_slice(&s[..3]);
+                        }
+                    }
+                }
+                PixelFormat::Yuyv => {
+                    // Each 4-byte macropixel [Y0, U, Y1, V] covers 2 output pixels.
+                    for (x, d) in drow.chunks_exact_mut(3).enumerate() {
+                        let m = &srow[(x / 2) * 4..(x / 2) * 4 + 4];
+                        let luma = if x % 2 == 0 { m[0] } else { m[2] };
+                        d.copy_from_slice(&yuv_to_rgb(luma, m[1], m[3]));
+                    }
+                }
+                PixelFormat::Nv12 => {
+                    // Interleaved UV plane follows the Y plane, one UV row per two Y rows.
+                    let uv = &raw[height * src_stride + (y / 2) * src_stride..];
+                    for (x, d) in drow.chunks_exact_mut(3).enumerate() {
+                        let c = (x / 2) * 2;
+                        d.copy_from_slice(&yuv_to_rgb(srow[x], uv[c], uv[c + 1]));
+                    }
+                }
+                PixelFormat::GrayF32 => unreachable!("rejected above"),
+            }
+        },
+    );
+    Ok(())
+}
+
+/// Allocates and converts any supported [`Frame`] into an [`Image<Rgb8>`]. See [`frame_to_rgb_into`].
+pub fn frame_to_rgb(frame: &Frame) -> Result<Image<Rgb8>> {
+    let mut dst = Image::<Rgb8>::new(frame.width(), frame.height())?;
+    frame_to_rgb_into(frame, &mut dst)?;
     Ok(dst)
 }

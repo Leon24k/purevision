@@ -1,7 +1,7 @@
 //! Background capture wrapper implementing latest-frame (drop-oldest) real-time semantics.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use crate::FrameSource;
 struct MailboxState {
     latest: Option<Frame>,
     closed: bool,
-    last_error: Option<String>,
+    last_error: Option<VisionError>,
 }
 
 /// Runs any [`FrameSource`] on a dedicated background thread and always hands the consumer
@@ -26,10 +26,23 @@ pub struct LatestFrameCapture {
 }
 
 impl LatestFrameCapture {
-    /// Spawns a background capture thread for `source`.
-    pub fn spawn<S>(mut source: S) -> Self
+    /// Spawns a background capture thread for an already-opened `source`.
+    pub fn spawn<S>(source: S) -> Self
     where
         S: FrameSource + Send + 'static,
+    {
+        Self::spawn_with(move || Ok(source)).expect("an already-opened source cannot fail to open")
+    }
+
+    /// Opens the source **on the capture thread** via `open`, then starts capturing.
+    ///
+    /// Required for sources that are not `Send`, such as `CameraSource`
+    /// (OS camera handles must stay on the thread that created them). Returns the error from
+    /// `open` if the source could not be opened.
+    pub fn spawn_with<S, F>(open: F) -> Result<Self>
+    where
+        S: FrameSource + 'static,
+        F: FnOnce() -> Result<S> + Send + 'static,
     {
         let shared = Arc::new((Mutex::new(MailboxState::default()), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -38,46 +51,56 @@ impl LatestFrameCapture {
         let shared_bg = Arc::clone(&shared);
         let stop_bg = Arc::clone(&stop);
         let dropped_bg = Arc::clone(&dropped);
+        let (opened_tx, opened_rx) = mpsc::sync_channel::<Result<()>>(1);
 
         let worker = thread::spawn(move || {
+            let mut source = match open() {
+                Ok(source) => {
+                    let _ = opened_tx.send(Ok(()));
+                    source
+                }
+                Err(err) => {
+                    let _ = opened_tx.send(Err(err));
+                    return;
+                }
+            };
             let (lock, cvar) = &*shared_bg;
             while !stop_bg.load(Ordering::Relaxed) {
-                match source.next_frame() {
+                let next = source.next_frame();
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match next {
                     Ok(Some(frame)) => {
-                        let mut guard = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if guard.latest.replace(frame).is_some() {
                             dropped_bg.fetch_add(1, Ordering::Relaxed);
                         }
                         cvar.notify_one();
+                        continue;
                     }
-                    Ok(None) => {
-                        let mut guard = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        guard.closed = true;
-                        cvar.notify_all();
-                        break;
-                    }
-                    Err(err) => {
-                        let mut guard = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        guard.last_error = Some(err.to_string());
-                        guard.closed = true;
-                        cvar.notify_all();
-                        break;
-                    }
+                    Ok(None) => {}
+                    Err(err) => guard.last_error = Some(err),
                 }
+                guard.closed = true;
+                cvar.notify_all();
+                break;
             }
         });
 
-        Self {
-            shared,
-            stop,
-            dropped,
-            worker: Some(worker),
+        match opened_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                shared,
+                stop,
+                dropped,
+                worker: Some(worker),
+            }),
+            Ok(Err(err)) => {
+                let _ = worker.join();
+                Err(err)
+            }
+            Err(_) => Err(VisionError::Io(
+                "capture thread panicked while opening the source".into(),
+            )),
         }
     }
 
@@ -94,7 +117,7 @@ impl LatestFrameCapture {
             return Ok(Some(frame));
         }
         if let Some(err) = guard.last_error.take() {
-            return Err(VisionError::Io(err));
+            return Err(err);
         }
         if guard.closed {
             return Ok(None);
@@ -108,7 +131,7 @@ impl LatestFrameCapture {
             return Ok(Some(frame));
         }
         if let Some(err) = guard.last_error.take() {
-            return Err(VisionError::Io(err));
+            return Err(err);
         }
         Ok(None)
     }

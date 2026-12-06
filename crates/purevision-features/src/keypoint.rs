@@ -13,6 +13,8 @@ pub struct KeyPoint {
     pub angle: f32,
     /// Characteristic neighborhood diameter in pixels.
     pub size: f32,
+    /// Pyramid level the keypoint was detected at (`0` = full resolution).
+    pub octave: u32,
 }
 
 impl KeyPoint {
@@ -24,6 +26,7 @@ impl KeyPoint {
             response,
             angle: 0.0,
             size: 7.0,
+            octave: 0,
         }
     }
 }

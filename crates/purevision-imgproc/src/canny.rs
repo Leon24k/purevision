@@ -1,10 +1,9 @@
 //! Canny edge detector (Sobel gradients, non-maximum suppression, double threshold & hysteresis).
 
-use std::collections::VecDeque;
-
 use purevision_core::{Gray8, Image, ImageView, Result, VisionError};
 
 use crate::filter::sobel_gradients;
+use crate::rows::for_each_row;
 use crate::simd::gradient_magnitude_row_f32;
 
 /// Runs Canny edge detection on a (typically pre-smoothed) grayscale view and writes edges (`0` or `255`) into `dst`.
@@ -36,84 +35,76 @@ pub fn canny_into(
 
     let (gx, gy) = sobel_gradients(src)?;
 
-    // Compute gradient magnitude per row using SIMD
     let mut mag = vec![0.0_f32; width * height];
-    for y in 0..height {
-        gradient_magnitude_row_f32(gx.row(y), gy.row(y), &mut mag[y * width..(y + 1) * width]);
-    }
+    for_each_row(
+        &mut mag,
+        width,
+        height,
+        || (),
+        |(), y, row| {
+            gradient_magnitude_row_f32(gx.row(y), gy.row(y), row);
+        },
+    );
 
-    // Non-maximum suppression + double threshold classification:
+    // Non-maximum suppression + double threshold classification, row-parallel:
     // 0 = none, 1 = weak, 2 = strong
     let mut state = vec![0_u8; width * height];
-    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-
-    for y in 1..(height - 1) {
-        let gx_row = gx.row(y);
-        let gy_row = gy.row(y);
-        for x in 1..(width - 1) {
-            let m = mag[y * width + x];
-            if m < low_threshold {
-                continue;
+    for_each_row(
+        &mut state,
+        width,
+        height,
+        || (),
+        |(), y, srow| {
+            if y == 0 || y == height - 1 {
+                return;
             }
-
-            let dx = gx_row[x];
-            let dy = gy_row[x];
-            let adx = dx.abs();
-            let ady = dy.abs();
-
-            let (n1, n2) = if ady <= adx * TAN_22_5 {
-                // 0 deg (horizontal gradient -> compare left/right)
-                (mag[y * width + (x - 1)], mag[y * width + (x + 1)])
-            } else if ady >= adx * TAN_67_5 {
-                // 90 deg (vertical gradient -> compare top/bottom)
-                (mag[(y - 1) * width + x], mag[(y + 1) * width + x])
-            } else if (dx >= 0.0) == (dy >= 0.0) {
-                // 45 deg diagonal
-                (
-                    mag[(y - 1) * width + (x - 1)],
-                    mag[(y + 1) * width + (x + 1)],
-                )
-            } else {
-                // 135 deg diagonal
-                (
-                    mag[(y - 1) * width + (x + 1)],
-                    mag[(y + 1) * width + (x - 1)],
-                )
-            };
-
-            if m >= n1 && m >= n2 {
-                if m >= high_threshold {
-                    state[y * width + x] = 2;
-                    queue.push_back((x, y));
+            let at = |xx: usize, yy: usize| mag[yy * width + xx];
+            let (gx_row, gy_row) = (gx.row(y), gy.row(y));
+            for x in 1..(width - 1) {
+                let m = at(x, y);
+                if m < low_threshold {
+                    continue;
+                }
+                let (dx, dy) = (gx_row[x], gy_row[x]);
+                let (adx, ady) = (dx.abs(), dy.abs());
+                let (n1, n2) = if ady <= adx * TAN_22_5 {
+                    (at(x - 1, y), at(x + 1, y)) // 0 deg
+                } else if ady >= adx * TAN_67_5 {
+                    (at(x, y - 1), at(x, y + 1)) // 90 deg
+                } else if (dx >= 0.0) == (dy >= 0.0) {
+                    (at(x - 1, y - 1), at(x + 1, y + 1)) // 45 deg
                 } else {
-                    state[y * width + x] = 1;
+                    (at(x + 1, y - 1), at(x - 1, y + 1)) // 135 deg
+                };
+                if m >= n1 && m >= n2 {
+                    srow[x] = if m >= high_threshold { 2 } else { 1 };
                 }
             }
-        }
-    }
+        },
+    );
 
-    // Hysteresis edge tracking (8-connected BFS from strong edges)
-    while let Some((x, y)) = queue.pop_front() {
-        let y_start = y.saturating_sub(1);
-        let y_end = (y + 1).min(height - 1);
-        let x_start = x.saturating_sub(1);
-        let x_end = (x + 1).min(width - 1);
-
-        for ny in y_start..=y_end {
-            for nx in x_start..=x_end {
-                let idx = ny * width + nx;
-                if state[idx] == 1 {
-                    state[idx] = 2;
-                    queue.push_back((nx, ny));
+    // Hysteresis edge tracking (8-connected flood fill from strong edges)
+    let mut stack: Vec<usize> = state
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &s)| (s == 2).then_some(i))
+        .collect();
+    while let Some(idx) = stack.pop() {
+        let (x, y) = (idx % width, idx / width);
+        for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                let n = ny * width + nx;
+                if state[n] == 1 {
+                    state[n] = 2;
+                    stack.push(n);
                 }
             }
         }
     }
 
     for y in 0..height {
-        let drow = dst.row_mut(y);
         let srow = &state[y * width..(y + 1) * width];
-        for (d, &s) in drow.iter_mut().zip(srow.iter()) {
+        for (d, &s) in dst.row_mut(y).iter_mut().zip(srow) {
             *d = if s == 2 { 255 } else { 0 };
         }
     }

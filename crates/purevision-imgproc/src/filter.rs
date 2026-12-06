@@ -2,10 +2,8 @@
 
 use purevision_core::{Gray8, GrayF32, Image, ImageView, Result, VisionError};
 
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-
-use crate::simd::{PARALLEL_PIXEL_THRESHOLD, weighted_add_row_f32};
+use crate::rows::for_each_row;
+use crate::simd::weighted_add_row_f32;
 
 /// Builds a normalized 1D symmetric Gaussian kernel for the given `sigma`.
 pub fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>> {
@@ -35,7 +33,20 @@ pub fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>> {
 
 /// Applies a separable Gaussian blur to `src` and writes the result into `dst`.
 ///
-/// Uses `pulp` runtime-dispatched SIMD FMA accumulation on vertical passes and optional `rayon` row parallelism.
+/// Both passes use `pulp` runtime-dispatched SIMD FMA row accumulation and optional `rayon` row
+/// parallelism. Borders are replicated.
+///
+/// ```
+/// use purevision_core::{Gray8, Image};
+/// use purevision_imgproc::gaussian_blur_into;
+///
+/// let mut src = Image::<Gray8>::new(32, 32)?;
+/// src.fill(&[100]);
+/// let mut dst = Image::<Gray8>::new(1, 1)?; // resized automatically
+/// gaussian_blur_into(src.as_view(), &mut dst, 1.4)?;
+/// assert_eq!(dst.row(16)[16], 100);
+/// # Ok::<(), purevision_core::VisionError>(())
+/// ```
 pub fn gaussian_blur_into(
     src: ImageView<'_, Gray8>,
     dst: &mut Image<Gray8>,
@@ -47,83 +58,46 @@ pub fn gaussian_blur_into(
     let height = src.height();
     dst.resize_or_alloc(width, height)?;
 
-    // Pass 1: Horizontal convolution (u8 -> f32 temp buffer)
+    // Pass 1: horizontal (u8 -> f32). Each row is copied into a border-replicated padded buffer so
+    // every tap becomes one contiguous SIMD FMA over the row.
+    // ponytail: one width*height f32 temp per call; move it into a caller-owned scratch if it shows up in profiles.
     let mut temp = vec![0.0_f32; width * height];
-    let use_parallel = width * height >= PARALLEL_PIXEL_THRESHOLD;
-
-    let horiz_row = |y: usize, trow: &mut [f32]| {
-        let srow = src.row(y);
-        for (x, out) in trow.iter_mut().enumerate().take(width) {
-            let mut acc = 0.0_f32;
-            for (k_idx, &kw) in kernel.iter().enumerate() {
-                let sx = clamp_index(x as isize + k_idx as isize - radius as isize, width);
-                acc += f32::from(srow[sx]) * kw;
+    for_each_row(
+        &mut temp,
+        width,
+        height,
+        || vec![0.0_f32; width + 2 * radius],
+        |padded, y, trow| {
+            let srow = src.row(y);
+            for (i, p) in padded.iter_mut().enumerate() {
+                *p = f32::from(srow[clamp_index(i as isize - radius as isize, width)]);
             }
-            *out = acc;
-        }
-    };
+            trow.fill(0.0);
+            for (k, &kw) in kernel.iter().enumerate() {
+                weighted_add_row_f32(trow, &padded[k..k + width], kw);
+            }
+        },
+    );
 
-    #[cfg(feature = "parallel")]
-    if use_parallel {
-        temp.par_chunks_exact_mut(width)
-            .enumerate()
-            .for_each(|(y, trow)| horiz_row(y, trow));
-    } else {
-        for (y, trow) in temp.chunks_exact_mut(width).enumerate() {
-            horiz_row(y, trow);
-        }
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    {
-        let _ = use_parallel;
-        for (y, trow) in temp.chunks_exact_mut(width).enumerate() {
-            horiz_row(y, trow);
-        }
-    }
-
-    // Pass 2: Vertical convolution using SIMD FMA row accumulation (`weighted_add_row_f32`)
-    let dst_stride = dst.stride();
-    let dst_raw = dst.as_raw_slice_mut();
-
-    let vert_row = |y: usize, drow_full: &mut [u8]| {
-        let mut acc = vec![0.0_f32; width];
-        for (k_idx, &kw) in kernel.iter().enumerate() {
-            let sy = clamp_index(y as isize + k_idx as isize - radius as isize, height);
-            let trow = &temp[sy * width..(sy + 1) * width];
-            weighted_add_row_f32(&mut acc, trow, kw);
-        }
-        let drow = &mut drow_full[..width];
-        for (d, &v) in drow.iter_mut().zip(acc.iter()) {
-            *d = v.round().clamp(0.0, 255.0) as u8;
-        }
-    };
-
-    #[cfg(feature = "parallel")]
-    if use_parallel {
-        dst_raw
-            .par_chunks_exact_mut(dst_stride)
-            .take(height)
-            .enumerate()
-            .for_each(|(y, drow)| vert_row(y, drow));
-    } else {
-        for (y, drow) in dst_raw
-            .chunks_exact_mut(dst_stride)
-            .take(height)
-            .enumerate()
-        {
-            vert_row(y, drow);
-        }
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    for (y, drow) in dst_raw
-        .chunks_exact_mut(dst_stride)
-        .take(height)
-        .enumerate()
-    {
-        vert_row(y, drow);
-    }
+    // Pass 2: vertical (f32 -> u8).
+    let stride = dst.stride();
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        height,
+        || vec![0.0_f32; width],
+        |acc, y, drow| {
+            acc.fill(0.0);
+            for (k, &kw) in kernel.iter().enumerate() {
+                let sy = clamp_index(y as isize + k as isize - radius as isize, height);
+                weighted_add_row_f32(acc, &temp[sy * width..(sy + 1) * width], kw);
+            }
+            for (d, &v) in drow[..width].iter_mut().zip(acc.iter()) {
+                // Weights are non-negative, `as u8` saturates.
+                *d = (v + 0.5) as u8;
+            }
+        },
+    );
 
     Ok(())
 }
@@ -173,19 +147,28 @@ pub fn box_blur_into(
         }
     }
 
-    // Vertical sliding sum
-    for x in 0..width {
-        let mut sum: f32 = 0.0;
-        for k in -(radius as isize)..=(radius as isize) {
-            let sy = clamp_index(k, height);
-            sum += temp[sy * width + x];
+    // Vertical sliding sum, row-wise so memory access stays sequential.
+    let mut sum = vec![0.0_f32; width];
+    for k in -(radius as isize)..=(radius as isize) {
+        let sy = clamp_index(k, height);
+        for (s, &t) in sum.iter_mut().zip(&temp[sy * width..(sy + 1) * width]) {
+            *s += t;
         }
-        dst.row_mut(0)[x] = (sum * inv_w).round().clamp(0.0, 255.0) as u8;
-        for y in 1..height {
-            let add_y = clamp_index(y as isize + radius as isize, height);
-            let sub_y = clamp_index(y as isize - radius as isize - 1, height);
-            sum += temp[add_y * width + x] - temp[sub_y * width + x];
-            dst.row_mut(y)[x] = (sum * inv_w).round().clamp(0.0, 255.0) as u8;
+    }
+    for y in 0..height {
+        for (d, &s) in dst.row_mut(y).iter_mut().zip(sum.iter()) {
+            *d = (s * inv_w + 0.5) as u8;
+        }
+        if y + 1 < height {
+            let add_y = clamp_index(y as isize + radius as isize + 1, height);
+            let sub_y = clamp_index(y as isize - radius as isize, height);
+            let (add, sub) = (
+                &temp[add_y * width..(add_y + 1) * width],
+                &temp[sub_y * width..(sub_y + 1) * width],
+            );
+            for ((s, &a), &b) in sum.iter_mut().zip(add).zip(sub) {
+                *s += a - b;
+            }
         }
     }
 
@@ -199,42 +182,56 @@ pub fn box_blur(src: ImageView<'_, Gray8>, radius: usize) -> Result<Image<Gray8>
     Ok(dst)
 }
 
-/// Computes 3x3 Sobel horizontal (`gx`) and vertical (`gy`) gradient images in `f32`.
+/// Computes 3x3 Sobel horizontal (`gx`) and vertical (`gy`) gradient images in `f32` into
+/// caller-owned buffers (resized as needed). Borders are replicated.
+pub fn sobel_gradients_into(
+    src: ImageView<'_, Gray8>,
+    gx: &mut Image<GrayF32>,
+    gy: &mut Image<GrayF32>,
+) -> Result<()> {
+    sobel_pass(src, gx, false)?;
+    sobel_pass(src, gy, true)
+}
+
+/// Allocates and computes 3x3 Sobel gradients. See [`sobel_gradients_into`].
 pub fn sobel_gradients(src: ImageView<'_, Gray8>) -> Result<(Image<GrayF32>, Image<GrayF32>)> {
+    let mut gx = Image::<GrayF32>::new(src.width(), src.height())?;
+    let mut gy = Image::<GrayF32>::new(src.width(), src.height())?;
+    sobel_gradients_into(src, &mut gx, &mut gy)?;
+    Ok((gx, gy))
+}
+
+fn sobel_pass(src: ImageView<'_, Gray8>, dst: &mut Image<GrayF32>, vertical: bool) -> Result<()> {
     let width = src.width();
     let height = src.height();
-    let mut gx = Image::<GrayF32>::new(width, height)?;
-    let mut gy = Image::<GrayF32>::new(width, height)?;
+    dst.resize_or_alloc(width, height)?;
+    let stride = dst.stride();
 
-    for y in 0..height {
-        let ym1 = clamp_index(y as isize - 1, height);
-        let yp1 = clamp_index(y as isize + 1, height);
-        let r_top = src.row(ym1);
-        let r_mid = src.row(y);
-        let r_bot = src.row(yp1);
-
-        let gx_row = gx.row_mut(y);
-        let gy_row = gy.row_mut(y);
-
-        for x in 0..width {
-            let xm1 = clamp_index(x as isize - 1, width);
-            let xp1 = clamp_index(x as isize + 1, width);
-
-            let tl = f32::from(r_top[xm1]);
-            let tc = f32::from(r_top[x]);
-            let tr = f32::from(r_top[xp1]);
-            let ml = f32::from(r_mid[xm1]);
-            let mr = f32::from(r_mid[xp1]);
-            let bl = f32::from(r_bot[xm1]);
-            let bc = f32::from(r_bot[x]);
-            let br = f32::from(r_bot[xp1]);
-
-            gx_row[x] = (-tl + tr) + 2.0 * (-ml + mr) + (-bl + br);
-            gy_row[x] = (-tl - 2.0 * tc - tr) + (bl + 2.0 * bc + br);
-        }
-    }
-
-    Ok((gx, gy))
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        height,
+        || (),
+        |(), y, row| {
+            let top = src.row(y.saturating_sub(1));
+            let mid = src.row(y);
+            let bot = src.row((y + 1).min(height - 1));
+            let at = |r: &[u8], x: usize| f32::from(r[x]);
+            for (x, out) in row[..width].iter_mut().enumerate() {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(width - 1);
+                *out = if vertical {
+                    (at(bot, xm) + 2.0 * at(bot, x) + at(bot, xp))
+                        - (at(top, xm) + 2.0 * at(top, x) + at(top, xp))
+                } else {
+                    (at(top, xp) - at(top, xm))
+                        + 2.0 * (at(mid, xp) - at(mid, xm))
+                        + (at(bot, xp) - at(bot, xm))
+                };
+            }
+        },
+    );
+    Ok(())
 }
 
 #[inline]

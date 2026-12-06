@@ -24,14 +24,16 @@ pub enum PixelFormat {
 impl PixelFormat {
     /// Minimum bytes required for a single row of `width` pixels in packed formats.
     ///
-    /// For semi-planar [`PixelFormat::Nv12`], returns the Y-plane row width in bytes.
+    /// For semi-planar [`PixelFormat::Nv12`], returns the Y-plane row width in bytes. Chroma-subsampled
+    /// formats (`Yuyv`, `Nv12`) round odd widths up to a whole 2-pixel chroma pair.
     #[inline]
     pub const fn min_row_bytes(self, width: usize) -> Option<usize> {
-        let factor = match self {
-            Self::Gray8 | Self::Nv12 => 1,
-            Self::Yuyv => 2,
-            Self::Rgb8 | Self::Bgr8 => 3,
-            Self::Rgba8 | Self::Bgra8 | Self::GrayF32 => 4,
+        let (width, factor) = match self {
+            Self::Gray8 => (width, 1),
+            Self::Nv12 => (width.div_ceil(2) * 2, 1),
+            Self::Yuyv => (width.div_ceil(2) * 2, 2),
+            Self::Rgb8 | Self::Bgr8 => (width, 3),
+            Self::Rgba8 | Self::Bgra8 | Self::GrayF32 => (width, 4),
         };
         width.checked_mul(factor)
     }

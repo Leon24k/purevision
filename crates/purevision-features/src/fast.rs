@@ -1,6 +1,8 @@
 //! FAST-9 corner detector with optional 3x3 non-maximum suppression.
 
 use purevision_core::{Gray8, ImageView, Result};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 use crate::KeyPoint;
 
@@ -39,67 +41,42 @@ pub fn detect_fast(
         return Ok(Vec::new());
     }
 
+    // Corner score per pixel (0 = not a corner), rows scored in parallel.
     let t = i16::from(threshold);
-    let mut scores = if nonmax_suppression {
-        vec![0_i16; w * h]
-    } else {
-        Vec::new()
-    };
-    let mut raw_points = Vec::new();
-
-    for y in 3..(h - 3) {
+    let mut scores = vec![0_i16; w * h];
+    let score_row = |(y, row): (usize, &mut [i16])| {
+        if y < 3 || y >= h - 3 {
+            return;
+        }
         let center_row = src.row(y);
+        let (north, south) = (src.row(y - 3), src.row(y + 3));
         for x in 3..(w - 3) {
             let p = i16::from(center_row[x]);
-            let hi = p + t;
-            let lo = p - t;
+            let (hi, lo) = (p + t, p - t);
 
             // High-speed compass rejection on indices 0 (N), 4 (E), 8 (S), 12 (W).
             // Any contiguous arc of 9 pixels on a 16-pixel circle must include at least 2 cardinals.
-            let p0 = i16::from(src.row(y - 3)[x]);
-            let p8 = i16::from(src.row(y + 3)[x]);
-            let p4 = i16::from(center_row[x + 3]);
-            let p12 = i16::from(center_row[x - 3]);
-
-            let bright_cardinals = usize::from(p0 > hi)
-                + usize::from(p4 > hi)
-                + usize::from(p8 > hi)
-                + usize::from(p12 > hi);
-            let dark_cardinals = usize::from(p0 < lo)
-                + usize::from(p4 < lo)
-                + usize::from(p8 < lo)
-                + usize::from(p12 < lo);
-
-            if bright_cardinals < 2 && dark_cardinals < 2 {
+            let cardinals = [north[x], center_row[x + 3], south[x], center_row[x - 3]];
+            let bright = cardinals.iter().filter(|&&v| i16::from(v) > hi).count();
+            let dark = cardinals.iter().filter(|&&v| i16::from(v) < lo).count();
+            if bright < 2 && dark < 2 {
                 continue;
             }
 
-            // Sample all 16 circle pixels
             let mut ring = [0_i16; 16];
-            for (i, &(dx, dy)) in CIRCLE.iter().enumerate() {
-                let sy = (y as isize + dy) as usize;
-                let sx = (x as isize + dx) as usize;
-                ring[i] = i16::from(src.row(sy)[sx]);
+            for (r, &(dx, dy)) in ring.iter_mut().zip(CIRCLE.iter()) {
+                *r = i16::from(src.row((y as isize + dy) as usize)[(x as isize + dx) as usize]);
             }
-
-            if !has_contiguous_arc(&ring, hi, lo) {
-                continue;
-            }
-
-            let score = fast_score(p, &ring);
-            if nonmax_suppression {
-                scores[y * w + x] = score;
-            } else {
-                raw_points.push(KeyPoint::new(x as f32, y as f32, f32::from(score)));
+            if has_contiguous_arc(&ring, hi, lo) {
+                row[x] = fast_score(p, &ring);
             }
         }
-    }
+    };
+    #[cfg(feature = "parallel")]
+    scores.par_chunks_mut(w).enumerate().for_each(score_row);
+    #[cfg(not(feature = "parallel"))]
+    scores.chunks_mut(w).enumerate().for_each(score_row);
 
-    if !nonmax_suppression {
-        return Ok(raw_points);
-    }
-
-    // 3x3 Non-maximum suppression
     let mut keypoints = Vec::new();
     for y in 3..(h - 3) {
         for x in 3..(w - 3) {
@@ -107,14 +84,16 @@ pub fn detect_fast(
             if s <= 0 {
                 continue;
             }
-            let is_max = s >= scores[(y - 1) * w + (x - 1)]
-                && s >= scores[(y - 1) * w + x]
-                && s >= scores[(y - 1) * w + (x + 1)]
-                && s >= scores[y * w + (x - 1)]
-                && s > scores[y * w + (x + 1)]
-                && s > scores[(y + 1) * w + (x - 1)]
-                && s > scores[(y + 1) * w + x]
-                && s > scores[(y + 1) * w + (x + 1)];
+            // 3x3 non-maximum suppression (ties broken towards the top-left).
+            let is_max = !nonmax_suppression
+                || (s >= scores[(y - 1) * w + (x - 1)]
+                    && s >= scores[(y - 1) * w + x]
+                    && s >= scores[(y - 1) * w + (x + 1)]
+                    && s >= scores[y * w + (x - 1)]
+                    && s > scores[y * w + (x + 1)]
+                    && s > scores[(y + 1) * w + (x - 1)]
+                    && s > scores[(y + 1) * w + x]
+                    && s > scores[(y + 1) * w + (x + 1)]);
             if is_max {
                 keypoints.push(KeyPoint::new(x as f32, y as f32, f32::from(s)));
             }

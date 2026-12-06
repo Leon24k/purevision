@@ -17,10 +17,10 @@
 ```text
 crates/
 ├── purevision-core/       # Image<P>, ImageView, Frame, PixelFormat, BufferPool, `image` interop
-├── purevision-imgproc/    # Color conversion, Gaussian/box blur, threshold/Otsu, Sobel, Canny, pyramids, contours
-├── purevision-features/   # FAST, Shi-Tomasi corners, BRIEF descriptors & Hamming matching
-├── purevision-video/      # Pyramidal Lucas-Kanade optical flow, FPS telemetry
-├── purevision-io/         # FrameSource trait, LatestFrameCapture, SyntheticSource, optional CameraSource
+├── purevision-imgproc/    # Color (incl. YUYV/NV12 -> RGB), blur, Sobel, Canny, threshold/Otsu, morphology, resize, pyramids, contours
+├── purevision-features/   # FAST-9, Shi-Tomasi, multi-scale ORB (oFAST + Harris + rBRIEF), Hamming matching
+├── purevision-video/      # Pyramidal Lucas-Kanade (pyramid reuse, forward-backward check), FPS telemetry
+├── purevision-io/         # FrameSource, LatestFrameCapture, SyntheticSource, optional CameraSource (native YUYV/NV12, pure-Rust MJPEG)
 └── purevision/            # Umbrella crate + prelude + examples + benchmarks
 ```
 
@@ -45,6 +45,33 @@ fn main() -> Result<()> {
     Ok(())
 }
 ```
+
+## Live Webcam
+
+```bash
+cargo run --release -p purevision --example live_webcam --features camera [-- <device_index>]
+```
+
+Opens the camera on a background thread (`LatestFrameCapture::spawn_with`, camera handles are not `Send`),
+tracks Shi-Tomasi corners with forward-backward-checked Lucas-Kanade, and shows them in a window (`minifb`,
+dev-dependency only, the library stays headless). Frames arrive in the camera's native format: YUYV/NV12 are
+used without conversion, MJPEG is decoded by the pure-Rust `zune-jpeg`.
+
+Hardware smoke test: `cargo test -p purevision-io --features camera -- --ignored --nocapture`.
+
+## Performance (640x480, 12 threads, `cargo bench -p purevision`)
+
+| Operator | Time |
+|---|---|
+| RGB -> gray | 0.22 ms |
+| YUYV -> RGB | 0.54 ms |
+| Gaussian blur (sigma 1.4) | 1.2 ms |
+| Canny | 2.4 ms |
+| Morphology open (5x5) | 0.38 ms |
+| Bilinear resize to 320x240 | 0.44 ms |
+| FAST-9 + NMS | 0.95 ms |
+| ORB, 500 features, 8 levels | 6.5 ms |
+| LK, 40 points, reused pyramid + FB check | 1.3 ms |
 
 ## Running Tests, Examples & Benchmarks
 

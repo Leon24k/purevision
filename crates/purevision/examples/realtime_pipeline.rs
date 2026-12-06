@@ -1,69 +1,71 @@
-//! Real-time pure-Rust CV pipeline demo:
-//! `SyntheticSource -> frame_to_gray -> Gaussian blur -> Canny -> contours -> Shi-Tomasi -> Pyramidal LK Optical Flow -> FPS`.
+//! Real-time pure-Rust CV pipeline demo (headless, no camera needed):
+//! `SyntheticSource -> gray -> blur -> Canny | Otsu mask -> open -> contours
+//!  | pyramid (reused) -> Lucas-Kanade (forward-backward checked) -> FPS`.
 
 use purevision::prelude::*;
 
 fn main() -> Result<()> {
     let width = 640;
     let height = 480;
-    let total_frames = 60;
+    let total_frames = 120;
 
     let mut source = SyntheticSource::new(width, height, 60.0)?.with_max_frames(total_frames);
 
-    // Pre-allocate working buffers once so the main loop avoids per-frame allocations
-    let mut prev_gray = Image::<Gray8>::new(width, height)?;
-    let mut curr_gray = Image::<Gray8>::new(width, height)?;
+    // Pre-allocate working buffers once so the main loop avoids per-frame allocations.
+    let mut gray = Image::<Gray8>::new(width, height)?;
     let mut blurred = Image::<Gray8>::new(width, height)?;
     let mut edges = Image::<Gray8>::new(width, height)?;
+    let mut mask = Image::<Gray8>::new(width, height)?;
+    let mut clean_mask = Image::<Gray8>::new(width, height)?;
+    // The previous frame's pyramid is reused instead of being rebuilt every frame.
+    let (mut prev_pyr, mut next_pyr) = (Vec::new(), Vec::new());
 
+    let lk = LkParams {
+        fb_max_error: Some(1.0),
+        ..LkParams::default()
+    };
     let mut tracked_pts: Vec<Point2f> = Vec::new();
     let mut fps = FpsMeter::new(30);
-    let mut has_prev = false;
 
     println!("Starting purevision real-time pipeline ({width}x{height}, {total_frames} frames)...");
 
     while let Some(frame) = source.next_frame()? {
-        // 1. Convert captured RGB frame to grayscale in-place
-        frame_to_gray_into(&frame, &mut curr_gray)?;
+        // 1. Luma straight from the captured frame.
+        frame_to_gray_into(&frame, &mut gray)?;
 
-        // 2. Separable SIMD Gaussian blur + Canny edge detection + contours
-        gaussian_blur_into(curr_gray.as_view(), &mut blurred, 1.2)?;
+        // 2. Edges: SIMD Gaussian blur + Canny.
+        gaussian_blur_into(gray.as_view(), &mut blurred, 1.2)?;
         canny_into(blurred.as_view(), &mut edges, 35.0, 90.0)?;
-        let contours = find_contours(edges.as_view())?;
 
-        // 3. Track sparse points with Pyramidal Lucas-Kanade optical flow
-        let mut avg_dx = 0.0_f32;
-        let mut avg_dy = 0.0_f32;
-        let mut ok_count = 0_usize;
+        // 3. Objects: Otsu mask, morphological opening to drop specks, then contours.
+        otsu_threshold_into(blurred.as_view(), &mut mask)?;
+        morphology_into(mask.as_view(), &mut clean_mask, MorphOp::Open, 2)?;
+        let contours = find_contours(clean_mask.as_view())?;
 
-        if has_prev && !tracked_pts.is_empty() {
-            let flow = calc_optical_flow_pyr_lk(
-                prev_gray.as_view(),
-                curr_gray.as_view(),
-                &tracked_pts,
-                LkParams::default(),
-            )?;
-
-            let mut next_pts = Vec::with_capacity(flow.len());
-            for fp in flow {
-                if fp.status {
-                    avg_dx += fp.next.x - fp.prev.x;
-                    avg_dy += fp.next.y - fp.prev.y;
-                    ok_count += 1;
-                    next_pts.push(fp.next);
-                }
+        // 4. Sparse tracking with Pyramidal Lucas-Kanade on reused pyramids.
+        build_gaussian_pyramid_into(gray.as_view(), lk.pyramid_levels, &mut next_pyr)?;
+        let (mut avg_dx, mut avg_dy, mut ok_count) = (0.0_f32, 0.0_f32, 0_usize);
+        if !prev_pyr.is_empty() && !tracked_pts.is_empty() {
+            let flow =
+                calc_optical_flow_pyr_lk_from_pyramids(&prev_pyr, &next_pyr, &tracked_pts, lk)?;
+            tracked_pts.clear();
+            for fp in flow.into_iter().filter(|fp| fp.status) {
+                avg_dx += fp.next.x - fp.prev.x;
+                avg_dy += fp.next.y - fp.prev.y;
+                ok_count += 1;
+                tracked_pts.push(fp.next);
             }
             if ok_count > 0 {
                 avg_dx /= ok_count as f32;
                 avg_dy /= ok_count as f32;
             }
-            tracked_pts = next_pts;
         }
+        std::mem::swap(&mut prev_pyr, &mut next_pyr);
 
-        // Re-seed Shi-Tomasi corners if too few tracks remain
+        // Re-seed Shi-Tomasi corners if too few tracks remain.
         if tracked_pts.len() < 15 {
             let kps = good_features_to_track(
-                curr_gray.as_view(),
+                gray.as_view(),
                 ShiTomasiParams {
                     max_corners: 40,
                     quality_level: 0.02,
@@ -75,9 +77,9 @@ fn main() -> Result<()> {
         }
 
         let current_fps = fps.tick();
-        if frame.sequence() % 10 == 0 || frame.sequence() == total_frames - 1 {
+        if frame.sequence() % 20 == 0 || frame.sequence() == total_frames - 1 {
             println!(
-                "frame {:>3} | {:>6.1} FPS | contours: {:>2} | tracked: {:>2} | mean flow: ({:+.2}, {:+.2}) px",
+                "frame {:>3} | {:>6.1} FPS | objects: {:>2} | tracked: {:>2} | mean flow: ({:+.2}, {:+.2}) px",
                 frame.sequence(),
                 current_fps,
                 contours.len(),
@@ -86,9 +88,6 @@ fn main() -> Result<()> {
                 avg_dy,
             );
         }
-
-        std::mem::swap(&mut prev_gray, &mut curr_gray);
-        has_prev = true;
     }
 
     println!(

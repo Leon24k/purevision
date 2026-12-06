@@ -1,30 +1,41 @@
 //! SIMD- and Rayon-accelerated pure-Rust image processing operators for `purevision`.
+//!
+//! Every operator has an allocating form (`gaussian_blur`) and an `_into` form
+//! (`gaussian_blur_into`) that writes into a caller-owned [`Image`](purevision_core::Image),
+//! resizing it only when the dimensions change. All operators accept strided
+//! [`ImageView`](purevision_core::ImageView)s, so zero-copy ROIs work everywhere.
 
 pub mod canny;
 pub mod color;
 pub mod contours;
 pub mod filter;
+pub mod morphology;
 pub mod pyramid;
+pub mod resize;
+mod rows;
 pub mod simd;
 pub mod threshold;
 
 pub use canny::{canny, canny_into};
 pub use color::{
-    bgr_to_gray_into, bgra_to_gray_into, frame_to_gray, frame_to_gray_into, rgb_to_gray,
-    rgb_to_gray_into, rgba_to_gray_into,
+    bgr_to_gray_into, bgra_to_gray_into, frame_to_gray, frame_to_gray_into, frame_to_rgb,
+    frame_to_rgb_into, rgb_to_gray, rgb_to_gray_into, rgba_to_gray_into,
 };
 pub use contours::{Contour, find_contours};
 pub use filter::{
-    box_blur, box_blur_into, gaussian_blur, gaussian_blur_into, gaussian_kernel_1d, sobel_gradients,
+    box_blur, box_blur_into, gaussian_blur, gaussian_blur_into, gaussian_kernel_1d,
+    sobel_gradients, sobel_gradients_into,
 };
-pub use pyramid::{build_gaussian_pyramid, pyr_down};
+pub use morphology::{MorphOp, dilate, erode, morphology, morphology_into};
+pub use pyramid::{build_gaussian_pyramid, build_gaussian_pyramid_into, pyr_down, pyr_down_into};
+pub use resize::{Interpolation, resize, resize_into};
 pub use threshold::{
     ThresholdMode, otsu_threshold_into, otsu_threshold_value, threshold, threshold_into,
 };
 
 #[cfg(test)]
 mod tests {
-    use purevision_core::{Frame, Gray8, Image, PixelFormat, Rect, Rgb8};
+    use purevision_core::{Frame, Gray8, Image, ImageView, PixelFormat, Rect, Rgb8};
 
     use super::*;
 
@@ -95,5 +106,170 @@ mod tests {
         assert_eq!((pyr[0].width(), pyr[0].height()), (64, 48));
         assert_eq!((pyr[1].width(), pyr[1].height()), (32, 24));
         assert_eq!((pyr[2].width(), pyr[2].height()), (16, 12));
+    }
+
+    /// Deterministic textured image with row padding (`stride > width`) to exercise strided paths.
+    fn padded_noise(w: usize, h: usize) -> Image<Gray8> {
+        let mut img = Image::<Gray8>::new_aligned(w, h, 64).unwrap();
+        let mut state = 0x1234_5678_u32;
+        for y in 0..h {
+            for x in 0..w {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let blob = if (x / 9 + y / 7) % 3 == 0 { 180 } else { 40 };
+                img.row_mut(y)[x] = blob + (state >> 28) as u8;
+            }
+        }
+        img
+    }
+
+    /// Runs `op` on a zero-copy ROI and on a packed copy of the same ROI; results must match.
+    fn assert_roi_matches<F>(name: &str, op: F)
+    where
+        F: Fn(ImageView<'_, Gray8>) -> Image<Gray8>,
+    {
+        let img = padded_noise(97, 83);
+        let roi = img.as_view().subview(Rect::new(5, 7, 61, 53)).unwrap();
+        assert!(!roi.is_contiguous());
+        let packed = roi.to_owned_image();
+        let a = op(roi);
+        let b = op(packed.as_view());
+        assert_eq!(a.size(), b.size(), "{name}: size");
+        for y in 0..a.height() {
+            assert_eq!(a.row(y), b.row(y), "{name}: row {y}");
+        }
+    }
+
+    #[test]
+    fn all_operators_work_on_strided_roi_views() {
+        assert_roi_matches("gaussian", |v| gaussian_blur(v, 1.3).unwrap());
+        assert_roi_matches("box", |v| box_blur(v, 2).unwrap());
+        assert_roi_matches("canny", |v| canny(v, 20.0, 60.0).unwrap());
+        assert_roi_matches("threshold", |v| {
+            threshold(v, 100, 255, ThresholdMode::Binary).unwrap()
+        });
+        assert_roi_matches("erode", |v| erode(v, 2).unwrap());
+        assert_roi_matches("close", |v| morphology(v, MorphOp::Close, 1).unwrap());
+        assert_roi_matches("pyr_down", |v| pyr_down(v).unwrap());
+        assert_roi_matches("resize", |v| {
+            resize(v, 40, 31, Interpolation::Bilinear).unwrap()
+        });
+        assert_roi_matches("sobel_gx", |v| {
+            let (gx, _) = sobel_gradients(v).unwrap();
+            let mut out = Image::<Gray8>::new(v.width(), v.height()).unwrap();
+            for y in 0..v.height() {
+                for (o, &g) in out.row_mut(y).iter_mut().zip(gx.row(y)) {
+                    *o = (g.abs() / 8.0) as u8;
+                }
+            }
+            out
+        });
+    }
+
+    #[test]
+    fn large_images_take_the_parallel_path_consistently() {
+        // 400x300 exceeds the parallel threshold; compare with a ROI-sized serial run.
+        let mut img = Image::<Gray8>::new(400, 300).unwrap();
+        for y in 0..300 {
+            for x in 0..400 {
+                img.row_mut(y)[x] = ((x * 7 + y * 13) % 251) as u8;
+            }
+        }
+        let full = gaussian_blur(img.as_view(), 1.0).unwrap();
+        let small_roi = img.as_view().subview(Rect::new(0, 0, 40, 30)).unwrap();
+        let small = gaussian_blur(small_roi, 1.0).unwrap();
+        // Interior pixels (away from the ROI's replicated border) must agree.
+        for y in 5..25 {
+            assert_eq!(&full.row(y)[5..35], &small.row(y)[5..35]);
+        }
+    }
+
+    #[test]
+    fn morphology_open_close_and_dilate() {
+        let mut img = Image::<Gray8>::new(20, 20).unwrap();
+        for y in 5..15 {
+            for x in 5..15 {
+                img.row_mut(y)[x] = 255;
+            }
+        }
+        img.row_mut(10)[10] = 0; // hole inside the square
+        img.row_mut(1)[1] = 255; // isolated speck outside
+
+        let opened = morphology(img.as_view(), MorphOp::Open, 1).unwrap();
+        assert_eq!(opened.row(1)[1], 0, "open removes speck");
+        let closed = morphology(img.as_view(), MorphOp::Close, 1).unwrap();
+        assert_eq!(closed.row(10)[10], 255, "close fills hole");
+        assert_eq!(closed.row(1)[1], 255, "close keeps speck");
+
+        let dilated = dilate(img.as_view(), 1).unwrap();
+        assert_eq!(dilated.row(4)[4], 255);
+        assert_eq!(dilated.row(3)[4], 0);
+        let eroded = erode(img.as_view(), 1).unwrap();
+        assert_eq!(eroded.row(5)[5], 0);
+        assert_eq!(eroded.row(6)[6], 255);
+    }
+
+    #[test]
+    fn resize_nearest_and_bilinear() {
+        let mut img = Image::<Gray8>::new(4, 1).unwrap();
+        img.row_mut(0).copy_from_slice(&[0, 100, 200, 255]);
+        let up = resize(img.as_view(), 8, 2, Interpolation::Nearest).unwrap();
+        assert_eq!(up.row(1), &[0, 0, 100, 100, 200, 200, 255, 255]);
+        let down = resize(img.as_view(), 2, 1, Interpolation::Bilinear).unwrap();
+        assert_eq!(down.row(0), &[50, 228]);
+    }
+
+    #[test]
+    fn frame_to_rgb_handles_all_camera_formats() {
+        // NV12 2x2: Y plane [81, 81, 81, 81], UV plane [90, 240] -> pure red.
+        let nv12 = Frame::new(
+            vec![81, 81, 81, 81, 90, 240],
+            2,
+            2,
+            2,
+            PixelFormat::Nv12,
+            0,
+            0,
+        )
+        .unwrap();
+        let rgb = frame_to_rgb(&nv12).unwrap();
+        for px in rgb.as_raw_slice().chunks_exact(3) {
+            assert!(px[0] >= 250 && px[1] <= 5 && px[2] <= 5, "got {px:?}");
+        }
+
+        let bgra = Frame::new(vec![1, 2, 3, 4], 1, 1, 4, PixelFormat::Bgra8, 0, 0).unwrap();
+        assert_eq!(frame_to_rgb(&bgra).unwrap().row(0), &[3, 2, 1]);
+
+        let gray = Frame::new(vec![7], 1, 1, 1, PixelFormat::Gray8, 0, 0).unwrap();
+        assert_eq!(frame_to_rgb(&gray).unwrap().row(0), &[7, 7, 7]);
+
+        // Odd-width YUYV must be rejected unless the row holds a whole macropixel.
+        assert!(Frame::new(vec![0; 6], 3, 1, 6, PixelFormat::Yuyv, 0, 0).is_err());
+        let odd = Frame::new(
+            vec![235, 128, 235, 128, 16, 128, 16, 128],
+            3,
+            1,
+            8,
+            PixelFormat::Yuyv,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            frame_to_rgb(&odd).unwrap().row(0),
+            &[255, 255, 255, 255, 255, 255, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn pyramid_into_reuses_and_truncates() {
+        let img = Image::<Gray8>::new(64, 48).unwrap();
+        let mut pyr = Vec::new();
+        build_gaussian_pyramid_into(img.as_view(), 4, &mut pyr).unwrap();
+        assert_eq!(pyr.len(), 4);
+        let ptr = pyr[1].as_raw_slice().as_ptr();
+        build_gaussian_pyramid_into(img.as_view(), 4, &mut pyr).unwrap();
+        assert_eq!(pyr[1].as_raw_slice().as_ptr(), ptr, "level buffers reused");
+        build_gaussian_pyramid_into(img.as_view(), 2, &mut pyr).unwrap();
+        assert_eq!(pyr.len(), 2);
     }
 }
