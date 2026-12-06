@@ -6,6 +6,7 @@ use crate::rows::for_each_row;
 
 /// Resampling filter used by [`resize_into`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Interpolation {
     /// Nearest neighbor: fastest, blocky.
     Nearest,

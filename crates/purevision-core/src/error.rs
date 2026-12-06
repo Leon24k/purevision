@@ -6,6 +6,7 @@ use crate::PixelFormat;
 
 /// Unified error type returned across `purevision` crates.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum VisionError {
     /// Image or frame dimensions were invalid (for example zero width/height or overflow).
     #[error("invalid dimensions: {width}x{height}")]

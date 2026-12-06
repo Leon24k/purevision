@@ -191,6 +191,10 @@ impl<P: Pixel> Image<P> {
     }
 
     /// Fills all active pixels with a single repeated channel slice `pixel` (length must equal `P::CHANNELS`).
+    ///
+    /// # Panics
+    ///
+    /// If `pixel.len() != P::CHANNELS`.
     pub fn fill(&mut self, pixel: &[P::Subpixel]) {
         assert_eq!(
             pixel.len(),

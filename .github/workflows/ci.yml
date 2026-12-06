@@ -44,3 +44,13 @@ jobs:
         run: cargo bench --workspace --no-run
       - name: Docs
         run: cargo doc --workspace --no-deps
+
+  msrv:
+    name: MSRV (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - name: Check library crates on the minimum supported Rust version
+        run: cargo check --workspace --lib

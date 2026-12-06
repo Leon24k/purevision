@@ -4,6 +4,7 @@ use purevision_core::{Gray8, Image, ImageView, Result};
 
 /// Thresholding mode applied per pixel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ThresholdMode {
     /// `if px > thresh { max_val } else { 0 }`
     Binary,

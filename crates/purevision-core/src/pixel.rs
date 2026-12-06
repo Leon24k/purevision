@@ -2,6 +2,7 @@
 
 /// Runtime pixel layout descriptor used by [`crate::Frame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PixelFormat {
     /// 8-bit single-channel grayscale.
     Gray8,

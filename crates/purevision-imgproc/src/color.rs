@@ -101,7 +101,7 @@ pub fn frame_to_gray_into(frame: &Frame, dst: &mut Image<Gray8>) -> Result<()> {
             );
             Ok(())
         }
-        other @ PixelFormat::GrayF32 => Err(VisionError::UnsupportedFormat(other)),
+        other => Err(VisionError::UnsupportedFormat(other)),
     }
 }
 
@@ -144,7 +144,16 @@ fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
 pub fn frame_to_rgb_into(frame: &Frame, dst: &mut Image<Rgb8>) -> Result<()> {
     let (width, height) = (frame.width(), frame.height());
     let format = frame.format();
-    if format == PixelFormat::GrayF32 {
+    if !matches!(
+        format,
+        PixelFormat::Rgb8
+            | PixelFormat::Gray8
+            | PixelFormat::Bgr8
+            | PixelFormat::Rgba8
+            | PixelFormat::Bgra8
+            | PixelFormat::Yuyv
+            | PixelFormat::Nv12
+    ) {
         return Err(VisionError::UnsupportedFormat(format));
     }
     let src_stride = frame.stride_bytes();
@@ -202,7 +211,7 @@ pub fn frame_to_rgb_into(frame: &Frame, dst: &mut Image<Rgb8>) -> Result<()> {
                         *d = yuv_to_rgb(srow[x], uv[c], uv[c + 1]);
                     }
                 }
-                PixelFormat::GrayF32 => unreachable!("rejected above"),
+                _ => unreachable!("rejected above"),
             }
         },
     );

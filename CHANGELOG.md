@@ -2,6 +2,21 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-06
+
+### Added
+- Robustness test sweep (`tests/edge_cases.rs`): every public operator on 1x1, single-row/column, odd
+  sizes and strided ROI views, degenerate homography inputs, every frame format at odd sizes, tiny
+  frames and invalid boxes for tracking. No panics found.
+- Mutation fuzz test for the Y4M and MJPEG-AVI parsers (2000 corrupted/truncated files).
+- CI job verifying the MSRV (Rust 1.88).
+
+### Changed
+- **Breaking:** `VisionError`, `PixelFormat`, `MorphOp`, `ThresholdMode` and `Interpolation` are
+  `#[non_exhaustive]`, so future variants are not breaking changes. Add a wildcard arm to matches.
+- Workspace uses dependency resolver 3 (MSRV-aware dependency selection).
+- `Image::fill` documents its panic condition.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

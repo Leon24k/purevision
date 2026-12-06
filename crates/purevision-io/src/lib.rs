@@ -265,4 +265,60 @@ mod tests {
         let mut r = MjpegAviReader::new(Cursor::new(&bytes)).unwrap();
         assert!(r.next_frame().is_err());
     }
+
+    /// Reads up to 10 frames, stopping at the first error or end of stream.
+    fn drain_frames(mut src: impl FrameSource) {
+        for _ in 0..10 {
+            if !matches!(src.next_frame(), Ok(Some(_))) {
+                break;
+            }
+        }
+    }
+
+    /// Flips random bytes of valid files: parsers must return errors, never panic or hang.
+    #[test]
+    fn video_parsers_survive_corrupted_input() {
+        let mut y4m = Vec::new();
+        #[cfg_attr(not(feature = "mjpeg"), allow(unused_mut))]
+        let mut avi = Vec::new();
+        {
+            let mut src = SyntheticSource::new(24, 16, 30.0)
+                .unwrap()
+                .with_max_frames(3);
+            let mut wy = Y4mWriter::new(&mut y4m, 30.0).unwrap();
+            #[cfg(feature = "mjpeg")]
+            let mut wa = MjpegAviWriter::new(std::io::Cursor::new(&mut avi), 30.0, 75).unwrap();
+            while let Some(f) = src.next_frame().unwrap() {
+                wy.write_frame(&f).unwrap();
+                #[cfg(feature = "mjpeg")]
+                wa.write_frame(&f).unwrap();
+            }
+        }
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..2000 {
+            let use_avi = round % 2 == 1 && !avi.is_empty();
+            let mut data = if use_avi { avi.clone() } else { y4m.clone() };
+            for _ in 0..=next() % 8 {
+                let i = (next() % data.len() as u64) as usize;
+                data[i] = next() as u8;
+            }
+            if next() % 4 == 0 {
+                let cut = (next() % data.len() as u64) as usize;
+                data.drain(cut..);
+            }
+            if !use_avi && let Ok(r) = Y4mReader::new(data.as_slice()) {
+                drain_frames(r);
+            }
+            #[cfg(feature = "mjpeg")]
+            if use_avi && let Ok(r) = MjpegAviReader::new(std::io::Cursor::new(&data)) {
+                drain_frames(r);
+            }
+        }
+    }
 }

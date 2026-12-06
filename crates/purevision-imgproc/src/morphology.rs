@@ -6,6 +6,7 @@ use crate::rows::for_each_row;
 
 /// Morphological operation kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MorphOp {
     /// Local minimum: shrinks bright regions, removes small bright specks.
     Erode,
