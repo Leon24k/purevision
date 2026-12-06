@@ -144,15 +144,19 @@ fn io_err(e: nokhwa::NokhwaError) -> VisionError {
 mod tests {
     use super::*;
 
-    /// Needs real hardware: `cargo test -p purevision-io --features camera -- --ignored`.
+    /// Needs real hardware: `cargo test -p purevision-io --features camera -- --ignored`
+    /// (`PV_CAMERA_INDEX=<n>` selects the device, default 0).
     #[test]
     #[ignore = "requires a physical camera"]
     fn camera_smoke_test() {
         let mut cam = CameraSource::open(CameraConfig {
-            device_index: 0,
+            device_index: std::env::var("PV_CAMERA_INDEX")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
             resolution: Some(Size::new(640, 480)),
         })
-        .expect("open camera 0");
+        .expect("open camera");
         println!("negotiated: {}", cam.camera_format());
         for _ in 0..5 {
             let frame = cam.next_frame().unwrap().expect("camera frame");
