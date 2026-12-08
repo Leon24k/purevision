@@ -5,6 +5,9 @@ use purevision_core::{Homography, Image, ImageView, Pixel, Result, VisionError};
 use crate::resize::Interpolation;
 use crate::rows::for_each_row;
 
+const ONE: u32 = 1 << 11;
+const ONE_F: f64 = 2048.0;
+
 /// Warps `src` by `h` (mapping source coordinates to destination coordinates) into a
 /// `width` x `height` destination. Destination pixels whose pre-image falls outside `src` are `0`.
 ///
@@ -45,14 +48,23 @@ where
         dst.as_raw_slice_mut(),
         stride,
         height,
-        || (),
-        |(), y, drow| {
+        || vec![(0.0_f64, 0.0_f64); width],
+        |coords, y, drow| {
             let yf = y as f64;
-            for (x, out) in drow[..width * ch].chunks_exact_mut(ch).enumerate() {
+            // Row-constant parts of the projective transform.
+            let (bx, by, bw) = (
+                m[0][1] * yf + m[0][2],
+                m[1][1] * yf + m[1][2],
+                m[2][1] * yf + m[2][2],
+            );
+            // Pass 1: source coordinates for the whole row (branch-free, vectorizes).
+            for (x, c) in coords.iter_mut().enumerate() {
                 let xf = x as f64;
-                let w = m[2][0] * xf + m[2][1] * yf + m[2][2];
-                let sx = (m[0][0] * xf + m[0][1] * yf + m[0][2]) / w;
-                let sy = (m[1][0] * xf + m[1][1] * yf + m[1][2]) / w;
+                let inv_w = 1.0 / (m[2][0] * xf + bw);
+                *c = ((m[0][0] * xf + bx) * inv_w, (m[1][0] * xf + by) * inv_w);
+            }
+            // Pass 2: sample.
+            for (out, &(sx, sy)) in drow[..width * ch].chunks_exact_mut(ch).zip(coords.iter()) {
                 // `!(..)` also rejects NaN from points at infinity.
                 if !(sx > -0.5 && sy > -0.5 && sx < sw - 0.5 && sy < sh - 0.5) {
                     out.fill(0);
@@ -68,15 +80,15 @@ where
                         let (x0, y0) = (sx as usize, sy as usize);
                         let x1 = (x0 + 1).min(src.width() - 1);
                         let y1 = (y0 + 1).min(src.height() - 1);
-                        let (fx, fy) = ((sx - x0 as f64) as f32, (sy - y0 as f64) as f32);
+                        // Q11 weights; blends fit u32 (see `resize_into`).
+                        let fx = ((sx - x0 as f64) * ONE_F + 0.5) as u32;
+                        let fy = ((sy - y0 as f64) * ONE_F + 0.5) as u32;
                         let (p00, p10) = (src.pixel(x0, y0), src.pixel(x1, y0));
                         let (p01, p11) = (src.pixel(x0, y1), src.pixel(x1, y1));
                         for c in 0..ch {
-                            let top =
-                                f32::from(p00[c]) + (f32::from(p10[c]) - f32::from(p00[c])) * fx;
-                            let bot =
-                                f32::from(p01[c]) + (f32::from(p11[c]) - f32::from(p01[c])) * fx;
-                            out[c] = (top + (bot - top) * fy + 0.5) as u8;
+                            let top = u32::from(p00[c]) * (ONE - fx) + u32::from(p10[c]) * fx;
+                            let bot = u32::from(p01[c]) * (ONE - fx) + u32::from(p11[c]) * fx;
+                            out[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
                         }
                     }
                 }

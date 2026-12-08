@@ -2,6 +2,17 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-08
+
+### Changed
+- Bilinear `resize` and `warp_perspective` blend in Q11 fixed point instead of `f32`, and the warp
+  computes a row of source coordinates before sampling: about 25% faster each. Outputs can differ
+  from 1.0.0 by one grey level.
+
+### Fixed
+- Guide: the ORB + homography example used a checkerboard scene, whose corners match themselves
+  after a half turn, so RANSAC could settle on a rotated model. It now uses an asymmetric scene.
+
 ## [1.0.0] - 2026-12-07
 
 First stable release: the public API follows Semantic Versioning from here on.

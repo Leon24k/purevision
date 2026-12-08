@@ -4,6 +4,9 @@ use purevision_core::{Image, ImageView, Pixel, Result, VisionError};
 
 use crate::rows::for_each_row;
 
+/// Fixed-point one for bilinear weights (Q11, like `OpenCV`).
+const ONE: u32 = 1 << 11;
+
 /// Resampling filter used by [`resize_into`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -46,21 +49,28 @@ where
     let (scale_x, scale_y) = (sw as f32 / width as f32, sh as f32 / height as f32);
     let ch = P::CHANNELS;
 
-    // Source sample position of a destination pixel center: (index0, index1, fraction).
-    let map = |d: usize, scale: f32, len: usize| -> (usize, usize, f32) {
+    // Source sample position of a destination pixel center: (index0, index1, Q11 weight of index1).
+    let map = |d: usize, scale: f32, len: usize| -> (usize, usize, u32) {
         match interpolation {
             Interpolation::Nearest => {
                 let s = (((d as f32 + 0.5) * scale) as usize).min(len - 1);
-                (s, s, 0.0)
+                (s, s, 0)
             }
             Interpolation::Bilinear => {
                 let s = ((d as f32 + 0.5) * scale - 0.5).max(0.0);
                 let i0 = (s as usize).min(len - 1);
-                (i0, (i0 + 1).min(len - 1), s - i0 as f32)
+                let w = ((s - i0 as f32) * ONE as f32 + 0.5) as u32;
+                (i0, (i0 + 1).min(len - 1), w.min(ONE))
             }
         }
     };
-    let cols: Vec<_> = (0..width).map(|dx| map(dx, scale_x, sw)).collect();
+    // Column taps as byte offsets so the inner loop does no index multiplication.
+    let cols: Vec<_> = (0..width)
+        .map(|dx| {
+            let (x0, x1, w) = map(dx, scale_x, sw);
+            (x0 * ch, x1 * ch, w)
+        })
+        .collect();
 
     dst.resize_or_alloc(width, height)?;
     let stride = dst.stride();
@@ -73,11 +83,13 @@ where
             let (y0, y1, fy) = map(dy, scale_y, sh);
             let (r0, r1) = (src.row(y0), src.row(y1));
             for (d, &(x0, x1, fx)) in drow[..width * ch].chunks_exact_mut(ch).zip(&cols) {
-                for (c, out) in d.iter_mut().enumerate() {
-                    let px = |r: &[u8], x: usize| f32::from(r[x * ch + c]);
-                    let top = px(r0, x0) + (px(r0, x1) - px(r0, x0)) * fx;
-                    let bot = px(r1, x0) + (px(r1, x1) - px(r1, x0)) * fx;
-                    *out = (top + (bot - top) * fy + 0.5) as u8;
+                let (a0, a1) = (&r0[x0..x0 + ch], &r0[x1..x1 + ch]);
+                let (b0, b1) = (&r1[x0..x0 + ch], &r1[x1..x1 + ch]);
+                for c in 0..ch {
+                    // Q11 horizontal blends (<= 255 << 11), then a Q22 vertical blend: fits u32.
+                    let top = u32::from(a0[c]) * (ONE - fx) + u32::from(a1[c]) * fx;
+                    let bot = u32::from(b0[c]) * (ONE - fx) + u32::from(b1[c]) * fx;
+                    d[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
                 }
             }
         },

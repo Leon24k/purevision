@@ -122,9 +122,9 @@ vs OpenCV 5.0.0 (`opencv-python`, 12 threads). Ratio = purevision / OpenCV (lowe
 | canny_50_150 | 0.756 | 0.750 | 1.0x |
 | otsu_threshold | 0.247 | 0.219 | 1.1x |
 | morph_open_5x5 | 0.306 | 0.083 | 3.7x |
-| resize_bilinear_320x240 | 0.101 | 0.014 | 7.4x |
+| resize_bilinear_320x240 | 0.085 | 0.014 | 6.1x |
 | pyr_down | 0.050 | 0.021 | 2.4x |
-| warp_perspective_bilinear | 0.731 | 0.144 | 5.1x |
+| warp_perspective_bilinear | 0.525 | 0.144 | 3.6x |
 | find_contours_external | 0.245 | 0.242 | 1.0x |
 | fast9_t20_nms | 0.476 | 0.187 | 2.5x |
 | good_features_40 | 5.156 | 3.304 | 1.6x |

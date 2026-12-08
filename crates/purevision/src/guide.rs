@@ -97,8 +97,22 @@
 //! ```
 //! use purevision::prelude::*;
 //!
-//! // A textured scene and the same scene seen through a known perspective transform.
-//! let scene = frame_to_gray(&SyntheticSource::new(320, 240, 30.0)?.next_frame()?.unwrap())?;
+//! // A scene of random rectangles (asymmetric, unlike a checkerboard, whose corners look the
+//! // same after a half turn) and the same scene seen through a known perspective transform.
+//! let mut scene = Image::<Gray8>::new(320, 240)?;
+//! scene.fill(&[128]);
+//! let mut state = 7_u32;
+//! let mut rand = |m: usize| {
+//!     state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+//!     (state >> 8) as usize % m
+//! };
+//! for _ in 0..70 {
+//!     let (x, y, w, h, v) = (rand(320), rand(240), 6 + rand(40), 6 + rand(40), rand(256));
+//!     for yy in y..(y + h).min(240) {
+//!         scene.row_mut(yy)[x..(x + w).min(320)].fill(v as u8);
+//!     }
+//! }
+//! let scene = gaussian_blur(scene.as_view(), 0.8)?;
 //! let truth = Homography::from_rows([[0.98, -0.12, 14.0], [0.10, 0.97, -6.0], [0.0, 0.0, 1.0]]);
 //! let view = warp_perspective(scene.as_view(), 320, 240, &truth, Interpolation::Bilinear)?;
 //!
