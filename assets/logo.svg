@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 120" width="440" height="120" role="img" aria-label="purevision">
+  <title>purevision</title>
+  <!-- viewfinder brackets -->
+  <g fill="none" stroke="#F46623" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 38V22a8 8 0 0 1 8-8h16"/>
+    <path d="M82 14h16a8 8 0 0 1 8 8v16"/>
+    <path d="M106 82v16a8 8 0 0 1-8 8H82"/>
+    <path d="M38 106H22a8 8 0 0 1-8-8V82"/>
+  </g>
+  <!-- eye -->
+  <path d="M24 60c10-17 22-25 36-25s26 8 36 25c-10 17-22 25-36 25S34 77 24 60z" fill="none" stroke="#8B949E" stroke-width="6" stroke-linejoin="round"/>
+  <!-- pixel-grid iris -->
+  <g fill="#F46623">
+    <rect x="47" y="47" width="12" height="12" rx="2"/>
+    <rect x="61" y="61" width="12" height="12" rx="2"/>
+  </g>
+  <g fill="#8B949E">
+    <rect x="61" y="47" width="12" height="12" rx="2"/>
+    <rect x="47" y="61" width="12" height="12" rx="2"/>
+  </g>
+  <text x="132" y="78" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="58" font-weight="700" letter-spacing="-1.5">
+    <tspan fill="#8B949E">pure</tspan><tspan fill="#F46623">vision</tspan>
+  </text>
+</svg>

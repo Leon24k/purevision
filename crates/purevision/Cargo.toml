@@ -56,3 +56,7 @@ harness = false
 
 [lints]
 workspace = true
+
+[[example]]
+name = "demo_reel"
+required-features = ["mjpeg"]

@@ -1,9 +1,39 @@
-# purevision
+<p align="center">
+  <img src="assets/logo.svg" alt="purevision" width="380">
+</p>
 
-> Pure-Rust, zero-OpenCV-FFI computer vision library built for real-time pipelines (`capture → process → track → output`).
+<p align="center">
+  <b>Real-time computer vision in pure Rust.</b><br>
+  No OpenCV, no C++ toolchain, no <code>unsafe</code>: <code>capture → process → track → output</code>.
+</p>
 
-[![CI](https://img.shields.io/badge/targets-linux%20%7C%20macos%20%7C%20windows-blue)]()
-[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange)]()
+<p align="center">
+  <a href="https://crates.io/crates/purevision"><img src="https://img.shields.io/crates/v/purevision.svg" alt="crates.io"></a>
+  <a href="https://docs.rs/purevision"><img src="https://img.shields.io/docsrs/purevision" alt="docs.rs"></a>
+  <a href="https://github.com/Leon24k/purevision/actions/workflows/ci.yml"><img src="https://github.com/Leon24k/purevision/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/rust-1.88%2B-orange" alt="MSRV 1.88">
+  <img src="https://img.shields.io/badge/unsafe-forbidden-success" alt="unsafe forbidden">
+  <img src="https://img.shields.io/crates/l/purevision.svg" alt="MIT OR Apache-2.0">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#whats-inside">What's inside</a> ·
+  <a href="https://docs.rs/purevision/latest/purevision/guide/">Guide</a> ·
+  <a href="#performance-vs-opencv">Benchmarks</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="purevision demo: input, Canny edges, Lucas-Kanade trails, tracked objects" width="640">
+</p>
+
+<p align="center"><sub>
+  One synthetic scene through four pipelines. Top: input, Canny edges.
+  Bottom: Lucas-Kanade point trails, background subtraction + SORT tracks (one color per ID).<br>
+  Rendered by the library itself: <code>cargo run --release -p purevision --example demo_reel -- demo.avi</code>
+</sub></p>
 
 ## Why `purevision`?
 
@@ -11,6 +41,20 @@
 - **Real-Time First** — stride-aware zero-copy `ImageView`s, reusable `BufferPool`, latest-frame capture buffering, and zero-allocation `*_into` operators.
 - **Fast without `unsafe`** — fixed-point, branch-free inner loops that the compiler auto-vectorizes, plus `rayon` row-band parallelism. Build with `RUSTFLAGS="-C target-cpu=native"` to let it use AVX2/AVX-512.
 - **Ecosystem Friendly** — built-in interoperability with the `image` crate (`DynamicImage`, `ImageBuffer`).
+
+## What's inside
+
+| Area | Operators |
+|---|---|
+| **Images** | `Image<P>`, zero-copy `ImageView` / ROI, `Frame`, `BufferPool`, `image` crate interop |
+| **Color** | RGB/BGR/RGBA/BGRA → gray, YUYV / NV12 → RGB or gray |
+| **Filtering** | Gaussian blur, Sobel, Canny, threshold / Otsu, morphology, pyramids |
+| **Geometry** | Resize, perspective warp, contours with bounding boxes |
+| **Features** | FAST-9, Shi-Tomasi, multi-scale ORB, Hamming matching, RANSAC homography |
+| **Motion** | Pyramidal Lucas-Kanade, background subtraction, SORT multi-object tracker |
+| **I/O** | Y4M and Motion-JPEG AVI files, webcams (`camera` feature), latest-frame capture thread |
+
+Every operator has an allocating form (`canny`) and a zero-allocation form (`canny_into`) for real-time loops.
 
 ## Workspace Structure
 
@@ -39,7 +83,7 @@ purevision = "1"                                          # imgproc, features, t
 | `mjpeg` | yes | Motion-JPEG AVI reader/writer |
 | `camera` | no | Webcams via `nokhwa` (Media Foundation, AVFoundation, V4L2); Linux needs `libclang-dev` |
 
-The **[user guide](crates/purevision/src/guide.rs)** (`purevision::guide` on docs.rs) walks through every
+The **[user guide](https://docs.rs/purevision/latest/purevision/guide/)** walks through every
 part of the library with tested examples.
 
 ## Quickstart

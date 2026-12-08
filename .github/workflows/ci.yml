@@ -48,6 +48,7 @@ jobs:
           run() { cargo run --release -q -p purevision --example "$@"; }
           run realtime_pipeline
           run track_objects -- "$out/tracks.avi"
+          run demo_reel -- "$out/demo.avi"
           run video_io -- "$out/synthetic.avi"
           run video_io -- "$out/synthetic.avi" "$out/edges.y4m" edges
           run orb_homography

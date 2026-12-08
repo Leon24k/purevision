@@ -2,6 +2,11 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- README: logo, demo animation, badges and an operator overview; `demo_reel` example renders the demo.
+
 ## [1.0.1] - 2026-12-08
 
 ### Changed
