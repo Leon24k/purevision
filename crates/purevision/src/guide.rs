@@ -269,7 +269,8 @@
 //!
 //! ## 8. Performance checklist
 //!
-//! - Build with `--release`; add `RUSTFLAGS="-C target-cpu=native"` to enable AVX2/AVX-512.
+//! - Build with `--release`. AVX2 / AVX-512 code paths are chosen at run time (`simd` feature, on by
+//!   default), so no `RUSTFLAGS` are needed.
 //! - Reuse buffers with the `*_into` operators and keep pyramids across frames.
 //! - Work on grayscale as early as possible; YUYV/NV12 camera frames give luma for free.
 //! - Downscale (`pyr_down`, `resize`) before expensive detectors like ORB.

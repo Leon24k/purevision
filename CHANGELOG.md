@@ -2,10 +2,31 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-14
+
+Performance release: on the benchmark machine every compared operator is now within 1.1x of OpenCV 5
+or faster, except Gaussian blur (1.3x) and perspective warp (1.7x). See the README table.
 
 ### Added
+- `simd` feature (default on): AVX2 / AVX-512 versions of the hot loops are selected at run time on
+  x86-64 through `pulp`. The crates still contain no `unsafe` code. Disable it with
+  `default-features = false` to drop the dependency.
+- `corner_min_eigen_val` / `corner_min_eigen_val_into`: Shi-Tomasi corner strength map.
 - README: logo, demo animation, badges and an operator overview; `demo_reel` example renders the demo.
+
+### Changed
+- Gaussian blur, morphology and the corner map filter in cache-sized row bands instead of a
+  full-image temporary; Gaussian blur stays in 16-bit lanes.
+- `good_features_to_track` uses separable window sums (about 5x faster).
+- FAST rejects non-corners with a vectorized opposite-pair test and scores bands independently.
+- ORB ranks only the `2 * quota` strongest FAST corners of each level by Harris response (like
+  OpenCV), so the selected keypoints can differ from 1.0.
+- `resize`: exact 2x bilinear downscale is a 2x2 average; other scales reuse horizontally blended rows.
+- `warp_perspective` computes source coordinates in `f32` (accurate to about 1e-4 px).
+- `rgb_to_gray` and friends, `pyr_down`, descriptor matching and background subtraction use the
+  dispatched code paths.
+- Outputs of blur, resize and warp can differ from 1.0 by one grey level.
+- Benchmark harness: preallocated outputs on both sides, best of several runs.
 
 ## [1.0.1] - 2026-12-08
 

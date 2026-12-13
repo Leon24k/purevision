@@ -145,10 +145,14 @@ where
         let (fx, fy) = (qx & (ONE - 1), qy & (ONE - 1));
         let (r0, r1) = (src.row(y0), src.row((y0 + 1).min(max_y)));
         let (a, b) = (x0 * ch, (x0 + 1).min(max_x) * ch);
+        let (fx, fy) = (fx as i32, fy as i32);
         for c in 0..ch {
-            let top = u32::from(r0[a + c]) * (ONE - fx) + u32::from(r0[b + c]) * fx;
-            let bot = u32::from(r1[a + c]) * (ONE - fx) + u32::from(r1[b + c]) * fx;
-            out[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
+            // `a + (b - a) * f` form: three multiplies per subpixel instead of six.
+            let (p00, p10) = (i32::from(r0[a + c]), i32::from(r0[b + c]));
+            let (p01, p11) = (i32::from(r1[a + c]), i32::from(r1[b + c]));
+            let top = (p00 << 11) + (p10 - p00) * fx;
+            let bot = (p01 << 11) + (p11 - p01) * fx;
+            out[c] = (((top << 11) + (bot - top) * fy + (1 << 21)) >> 22) as u8;
         }
     }
 }

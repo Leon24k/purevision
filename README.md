@@ -39,7 +39,7 @@
 
 - **100% Pure Rust** — `cargo add purevision` with no C++ toolchain, CMake, `libopencv`, or GStreamer required.
 - **Real-Time First** — stride-aware zero-copy `ImageView`s, reusable `BufferPool`, latest-frame capture buffering, and zero-allocation `*_into` operators.
-- **Fast without `unsafe`** — fixed-point, branch-free inner loops that the compiler auto-vectorizes, plus `rayon` row-band parallelism. Build with `RUSTFLAGS="-C target-cpu=native"` to let it use AVX2/AVX-512.
+- **Fast without `unsafe`** — on par with OpenCV on most operators ([benchmarks](#performance-vs-opencv)): fixed-point, branch-free inner loops that the compiler vectorizes, AVX2 / AVX-512 picked at run time (no `RUSTFLAGS` needed), and `rayon` row-band parallelism.
 - **Ecosystem Friendly** — built-in interoperability with the `image` crate (`DynamicImage`, `ImageBuffer`).
 
 ## What's inside
@@ -50,7 +50,7 @@
 | **Color** | RGB/BGR/RGBA/BGRA → gray, YUYV / NV12 → RGB or gray |
 | **Filtering** | Gaussian blur, Sobel, Canny, threshold / Otsu, morphology, pyramids |
 | **Geometry** | Resize, perspective warp, contours with bounding boxes |
-| **Features** | FAST-9, Shi-Tomasi, multi-scale ORB, Hamming matching, RANSAC homography |
+| **Features** | FAST-9, Shi-Tomasi, min-eigenvalue corner map, multi-scale ORB, Hamming matching, RANSAC homography |
 | **Motion** | Pyramidal Lucas-Kanade, background subtraction, SORT multi-object tracker |
 | **I/O** | Y4M and Motion-JPEG AVI files, webcams (`camera` feature), latest-frame capture thread |
 
@@ -79,6 +79,7 @@ purevision = "1"                                          # imgproc, features, t
 | Feature | Default | What it adds |
 |---|---|---|
 | `parallel` | yes | Rayon row-band parallelism |
+| `simd` | yes | Run-time AVX2 / AVX-512 dispatch on x86-64 (via `pulp`) |
 | `image-interop` | yes | Conversions to/from the `image` crate |
 | `mjpeg` | yes | Motion-JPEG AVI reader/writer |
 | `camera` | no | Webcams via `nokhwa` (Media Foundation, AVFoundation, V4L2); Linux needs `libclang-dev` |
@@ -155,33 +156,35 @@ Hardware smoke test: `cargo test -p purevision-io --features camera -- --ignored
 
 ## Performance vs OpenCV
 
-Median of 60 runs on identical 640x480 input, AMD Ryzen 5 6600H (6C/12T), Windows 11, Rust 1.100 `--release`
-vs OpenCV 5.0.0 (`opencv-python`, 12 threads). Ratio = purevision / OpenCV (lower is better for purevision).
+Identical 640x480 input, AMD Ryzen 5 6600H (6C/12T), Windows 11, Rust 1.100 `--release` (default features)
+vs OpenCV 5.0.0 (`opencv-python`, 12 threads). Each number is the median of 60 calls, best of 7 runs for
+both libraries, in milliseconds. Ratio = purevision / OpenCV (below 1.0 means purevision is faster).
 
 | Operator (640x480) | purevision | OpenCV | ratio |
 |---|---:|---:|---:|
-| rgb_to_gray | 0.059 | 0.039 | 1.5x |
-| gaussian_blur_s1.4 | 0.283 | 0.107 | 2.6x |
-| sobel_xy_f32 | 0.681 | 0.568 | 1.2x |
-| canny_50_150 | 0.756 | 0.750 | 1.0x |
-| otsu_threshold | 0.247 | 0.219 | 1.1x |
-| morph_open_5x5 | 0.306 | 0.083 | 3.7x |
-| resize_bilinear_320x240 | 0.085 | 0.014 | 6.1x |
-| pyr_down | 0.050 | 0.021 | 2.4x |
-| warp_perspective_bilinear | 0.525 | 0.144 | 3.6x |
-| find_contours_external | 0.245 | 0.242 | 1.0x |
-| fast9_t20_nms | 0.476 | 0.187 | 2.5x |
-| good_features_40 | 5.156 | 3.304 | 1.6x |
-| orb_500 | 5.133 | 3.435 | 1.5x |
-| match_hamming_crosscheck | 1.195 | 1.400 | 0.9x |
-| find_homography_ransac_200 | 0.043 | 0.505 | 0.1x |
-| lk_40pts_3levels | 0.568 | 0.691 | 0.8x |
-| background_subtraction | 0.195 | 1.460 | 0.1x |
+| rgb_to_gray | 0.020 | 0.034 | 0.6x |
+| gaussian_blur_s1.4 | 0.083 | 0.062 | 1.3x |
+| sobel_xy_f32 | 0.562 | 0.532 | 1.1x |
+| canny_50_150 | 0.619 | 0.620 | 1.0x |
+| otsu_threshold | 0.223 | 0.194 | 1.1x |
+| morph_open_5x5 | 0.077 | 0.078 | 1.0x |
+| resize_bilinear_320x240 | 0.008 | 0.012 | 0.7x |
+| pyr_down | 0.016 | 0.019 | 0.8x |
+| warp_perspective_bilinear | 0.198 | 0.118 | 1.7x |
+| find_contours_external | 0.214 | 0.229 | 0.9x |
+| fast9_t20_nms | 0.154 | 0.183 | 0.8x |
+| good_features_40 | 1.007 | 3.214 | 0.3x |
+| orb_500 | 2.405 | 3.349 | 0.7x |
+| match_hamming_crosscheck | 0.814 | 1.209 | 0.7x |
+| find_homography_ransac_200 | 0.043 | 0.471 | 0.1x |
+| lk_40pts_3levels | 0.268 | 0.602 | 0.4x |
+| background_subtraction | 0.169 | 1.383 | 0.1x |
 
 Accuracy on identical input: Canny edges agree with OpenCV (`L2gradient=True`) on 99.99% of pixels; the
 Gaussian blur differs from OpenCV's 11x11 kernel by 0.15 gray levels on average (max 2).
-`background_subtraction` compares our single-Gaussian model with OpenCV's MOG2 (a heavier mixture model), and
-OpenCV's `findHomography` adds Levenberg-Marquardt refinement, so those two rows are not like-for-like.
+Two rows are not like-for-like: `background_subtraction` compares our single-Gaussian model with OpenCV's
+MOG2 (a heavier mixture model), and OpenCV's `findHomography` adds Levenberg-Marquardt refinement.
+The resize row is an exact 2x downscale, which both libraries special-case.
 
 Reproduce:
 
