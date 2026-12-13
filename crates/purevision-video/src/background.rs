@@ -1,6 +1,6 @@
 //! Per-pixel running-Gaussian background subtraction for static cameras.
 
-use purevision_core::{Gray8, Image, ImageView, Result, VisionError};
+use purevision_core::{Gray8, Image, ImageView, Result, VisionError, dispatch};
 
 /// Parameters for [`BackgroundSubtractor`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,14 +114,16 @@ impl BackgroundSubtractor {
         // ponytail: sequential, ~0.5 ms at 640x480; parallelize rows if it shows up in profiles.
         for (y, model_row) in self.model.chunks_exact_mut(w).enumerate() {
             let (src, dst) = (frame.row(y), mask.row_mut(y));
-            for ((m, &v), out) in model_row.iter_mut().zip(src).zip(dst) {
-                let d = f32::from(v) - m[0];
-                let fg = d * d > k2 * m[1];
-                let a = if fg { fg_rate } else { p.learning_rate };
-                m[0] += a * d;
-                m[1] = (m[1] + a * (d * d - m[1])).max(p.min_variance);
-                *out = if fg { 255 } else { 0 };
-            }
+            dispatch(|| {
+                for ((m, &v), out) in model_row.iter_mut().zip(src).zip(dst) {
+                    let d = f32::from(v) - m[0];
+                    let fg = d * d > k2 * m[1];
+                    let a = if fg { fg_rate } else { p.learning_rate };
+                    m[0] += a * d;
+                    m[1] = (m[1] + a * (d * d - m[1])).max(p.min_variance);
+                    *out = if fg { 255 } else { 0 };
+                }
+            });
         }
         Ok(())
     }

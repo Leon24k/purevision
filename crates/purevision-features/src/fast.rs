@@ -1,6 +1,6 @@
 //! FAST-9 corner detector with optional 3x3 non-maximum suppression.
 
-use purevision_core::{Gray8, ImageView, Result};
+use purevision_core::{Gray8, ImageView, Result, dispatch};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -41,105 +41,165 @@ pub fn detect_fast(
         return Ok(Vec::new());
     }
 
-    // Corner score per pixel (0 = not a corner), rows scored in parallel.
+    // Bands of rows are scored and non-maximum-suppressed independently, each in a small
+    // score buffer that also covers one row above and below the band.
     let t = i16::from(threshold);
-    let mut scores = vec![0_i16; w * h];
-    let score_row = |(y, row): (usize, &mut [i16])| {
-        if y < 3 || y >= h - 3 {
-            return;
-        }
-        let center_row = src.row(y);
-        let (north, south) = (src.row(y - 3), src.row(y + 3));
-        for x in 3..(w - 3) {
-            let p = i16::from(center_row[x]);
-            let (hi, lo) = (p + t, p - t);
-
-            // High-speed compass rejection on indices 0 (N), 4 (E), 8 (S), 12 (W).
-            // Any contiguous arc of 9 pixels on a 16-pixel circle must include at least 2 cardinals.
-            let cardinals = [north[x], center_row[x + 3], south[x], center_row[x - 3]];
-            let bright = cardinals.iter().filter(|&&v| i16::from(v) > hi).count();
-            let dark = cardinals.iter().filter(|&&v| i16::from(v) < lo).count();
-            if bright < 2 && dark < 2 {
-                continue;
-            }
-
-            let mut ring = [0_i16; 16];
-            for (r, &(dx, dy)) in ring.iter_mut().zip(CIRCLE.iter()) {
-                *r = i16::from(src.row((y as isize + dy) as usize)[(x as isize + dx) as usize]);
-            }
-            if has_contiguous_arc(&ring, hi, lo) {
-                row[x] = fast_score(p, &ring);
-            }
-        }
-    };
-    #[cfg(feature = "parallel")]
-    {
-        // Bands of rows: one Rayon task per row costs more than scoring the row.
-        let band = h.div_ceil(rayon::current_num_threads() * 4).max(1);
-        scores
-            .par_chunks_mut(w * band)
-            .enumerate()
-            .for_each(|(b, rows)| {
-                for (i, row) in rows.chunks_mut(w).enumerate() {
-                    score_row((b * band + i, row));
+    let detect_band = |y0: usize| -> Vec<KeyPoint> {
+        let y1 = (y0 + BAND_ROWS).min(h - 3);
+        // `scores` row `i` holds image row `y0 - 1 + i`; rows outside `3..h - 3` stay zero.
+        let mut scores = vec![0_i16; (y1 - y0 + 2) * w];
+        let mut scratch = Scratch::new(w - 6);
+        let mut corners = Vec::new();
+        for y in (y0 - 1).max(3)..(y1 + 1).min(h - 3) {
+            let at = (y + 1 - y0) * w;
+            let row = &mut scores[at..at + w];
+            score_row(src, y, t, &mut scratch, row, |x| {
+                if (y0..y1).contains(&y) {
+                    corners.push((x, y));
                 }
             });
-    }
-    #[cfg(not(feature = "parallel"))]
-    scores.chunks_mut(w).enumerate().for_each(score_row);
-
-    let mut keypoints = Vec::new();
-    for y in 3..(h - 3) {
-        for x in 3..(w - 3) {
-            let s = scores[y * w + x];
-            if s <= 0 {
-                continue;
-            }
-            // 3x3 non-maximum suppression (ties broken towards the top-left).
-            let is_max = !nonmax_suppression
-                || (s >= scores[(y - 1) * w + (x - 1)]
-                    && s >= scores[(y - 1) * w + x]
-                    && s >= scores[(y - 1) * w + (x + 1)]
-                    && s >= scores[y * w + (x - 1)]
-                    && s > scores[y * w + (x + 1)]
-                    && s > scores[(y + 1) * w + (x - 1)]
-                    && s > scores[(y + 1) * w + x]
-                    && s > scores[(y + 1) * w + (x + 1)]);
-            if is_max {
-                keypoints.push(KeyPoint::new(x as f32, y as f32, f32::from(s)));
-            }
         }
-    }
+        corners
+            .into_iter()
+            .filter_map(|(x, y)| {
+                let i = (y + 1 - y0) * w + x;
+                let s = scores[i];
+                // 3x3 non-maximum suppression (ties broken towards the top-left).
+                let is_max = !nonmax_suppression
+                    || (s >= scores[i - w - 1]
+                        && s >= scores[i - w]
+                        && s >= scores[i - w + 1]
+                        && s >= scores[i - 1]
+                        && s > scores[i + 1]
+                        && s > scores[i + w - 1]
+                        && s > scores[i + w]
+                        && s > scores[i + w + 1]);
+                is_max.then(|| KeyPoint::new(x as f32, y as f32, f32::from(s)))
+            })
+            .collect()
+    };
 
-    Ok(keypoints)
+    let starts = (3..h - 3).step_by(BAND_ROWS);
+    #[cfg(feature = "parallel")]
+    if w * h >= 65_536 && rayon::current_num_threads() > 1 {
+        let bands: Vec<Vec<KeyPoint>> = starts
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(detect_band)
+            .collect();
+        return Ok(bands.into_iter().flatten().collect());
+    }
+    Ok(starts.flat_map(detect_band).collect())
 }
 
-#[inline]
-fn has_contiguous_arc(ring: &[i16; 16], hi: i16, lo: i16) -> bool {
-    let mut bright_run = 0_usize;
-    let mut dark_run = 0_usize;
+/// Rows per independently processed band.
+const BAND_ROWS: usize = 32;
 
-    // Traverse up to 16 + 8 elements to catch wrap-around arcs of length 9
-    for i in 0..24 {
-        let v = ring[i & 15];
-        if v > hi {
-            bright_run += 1;
-            dark_run = 0;
-            if bright_run >= 9 {
-                return true;
+/// Scores row `y` (`3 <= y < h - 3`) into `row` (0 = not a corner) and reports each corner's `x`.
+fn score_row(
+    src: ImageView<'_, Gray8>,
+    y: usize,
+    t: i16,
+    scratch: &mut Scratch,
+    row: &mut [i16],
+    mut found: impl FnMut(usize),
+) {
+    // The seven source rows the circle touches, `rows[3]` being the center row.
+    let rows: [&[u8]; 7] = std::array::from_fn(|i| src.row(y + i - 3));
+    let n = scratch.flags.len();
+    // Rejection test, vectorized over the row: a contiguous arc of 9 pixels on the 16-pixel
+    // circle contains at least one pixel of each of the 8 opposite pairs.
+    let center = &rows[3][3..3 + n];
+    let ring_rows: [&[u8]; 16] = std::array::from_fn(|k| {
+        let (dx, dy) = CIRCLE[k];
+        &rows[(3 + dy) as usize][(3 + dx) as usize..][..n]
+    });
+    pair_test(scratch, center, &ring_rows, t as u8);
+
+    for (i, _) in scratch.flags.iter().enumerate().filter(|&(_, &f)| f != 0) {
+        let x = i + 3;
+        let p = i16::from(rows[3][x]);
+        let (hi, lo) = (p + t, p - t);
+        let mut ring = [0_i16; 16];
+        let (mut bright, mut dark) = (0_u32, 0_u32);
+        for (k, (r, &(dx, dy))) in ring.iter_mut().zip(CIRCLE.iter()).enumerate() {
+            *r = i16::from(rows[(3 + dy) as usize][(x as isize + dx) as usize]);
+            bright |= u32::from(*r > hi) << k;
+            dark |= u32::from(*r < lo) << k;
+        }
+        if has_arc_of_9(bright) || has_arc_of_9(dark) {
+            let score = fast_score(p, &ring);
+            row[x] = score;
+            if score > 0 {
+                found(x);
             }
-        } else if v < lo {
-            dark_run += 1;
-            bright_run = 0;
-            if dark_run >= 9 {
-                return true;
-            }
-        } else {
-            bright_run = 0;
-            dark_run = 0;
         }
     }
-    false
+}
+
+/// Per-band row buffers for the vectorized rejection test.
+struct Scratch {
+    flags: Vec<u8>,
+    hi: Vec<u8>,
+    lo: Vec<u8>,
+    bright: Vec<u8>,
+    dark: Vec<u8>,
+}
+
+impl Scratch {
+    fn new(n: usize) -> Self {
+        let row = || vec![0_u8; n];
+        Self {
+            flags: row(),
+            hi: row(),
+            lo: row(),
+            bright: row(),
+            dark: row(),
+        }
+    }
+}
+
+/// Sets `flags[i] != 0` where, for every opposite pair of circle pixels, at least one is
+/// brighter than `center + t`, or for every pair at least one is darker than `center - t`.
+fn pair_test(s: &mut Scratch, center: &[u8], ring: &[&[u8]; 16], t: u8) {
+    for ((hi, lo), &c) in s.hi.iter_mut().zip(s.lo.iter_mut()).zip(center) {
+        *hi = c.saturating_add(t);
+        *lo = c.saturating_sub(t);
+    }
+    s.bright.fill(0xFF);
+    s.dark.fill(0xFF);
+    for k in 0..8 {
+        pair_step::<false>(&mut s.bright, ring[k], ring[k + 8], &s.hi);
+        pair_step::<true>(&mut s.dark, ring[k], ring[k + 8], &s.lo);
+    }
+    for ((f, &b), &d) in s.flags.iter_mut().zip(&s.bright).zip(&s.dark) {
+        *f = b | d;
+    }
+}
+
+/// `acc[i] &= 0xFF` if either pixel of the pair passes the test against `bound`, else `0`.
+/// `BELOW` selects the dark test (`pixel < bound`) instead of the bright one.
+fn pair_step<const BELOW: bool>(acc: &mut [u8], a: &[u8], b: &[u8], bound: &[u8]) {
+    dispatch(|| {
+        for ((acc, (&a, &b)), &bound) in acc.iter_mut().zip(a.iter().zip(b)).zip(bound) {
+            let hit = if BELOW {
+                a.min(b) < bound
+            } else {
+                a.max(b) > bound
+            };
+            *acc &= 0_u8.wrapping_sub(u8::from(hit));
+        }
+    });
+}
+
+/// `true` when the 16-bit circular mask has 9 or more consecutive set bits.
+#[inline]
+fn has_arc_of_9(mask: u32) -> bool {
+    let m = mask | (mask << 16); // unroll the circle so wrapped runs are contiguous
+    let run2 = m & (m >> 1);
+    let run4 = run2 & (run2 >> 2);
+    let run8 = run4 & (run4 >> 4);
+    run8 & (m >> 8) != 0
 }
 
 /// Computes FAST corner strength (sum of absolute differences above/below center).

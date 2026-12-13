@@ -4,6 +4,7 @@ use purevision_core::{Gray8, Image, ImageView, Result, VisionError};
 
 use crate::filter::clamp_index;
 use crate::rows::for_each_row;
+use purevision_core::dispatch;
 
 /// Downsamples `src` by a factor of 2 into `dst` using a separable `[1, 4, 6, 4, 1] / 16` Gaussian filter.
 ///
@@ -14,41 +15,72 @@ pub fn pyr_down_into(src: ImageView<'_, Gray8>, dst: &mut Image<Gray8>) -> Resul
     let dw = sw.div_ceil(2);
     let dh = sh.div_ceil(2);
 
-    // Per output row: vertical 5-tap over full-width source rows (contiguous, vectorizes) into a
-    // u16 scratch row, then the horizontal 5-tap at even columns. Integer weights: the vertical sum
-    // is at most 16 * 255 and the horizontal one 256 * 255, so everything fits 16-bit lanes.
+    // Per output row: vertical 5-tap over full-width source rows into a u16 row padded by two
+    // replicated samples per side, split into even / odd samples, then the horizontal 5-tap as
+    // plain element-wise loops. Integer weights: the vertical sum is at most 16 * 255 and the
+    // horizontal one 256 * 255, so everything fits 16-bit lanes.
     dst.resize_or_alloc(dw, dh)?;
     let stride = dst.stride();
     for_each_row(
         dst.as_raw_slice_mut(),
         stride,
         dh,
-        || vec![0_u16; sw],
-        |tmp, dy, drow| {
+        || {
+            (
+                vec![0_u16; 2 * (dw + 2)],
+                vec![0_u16; dw + 2],
+                vec![0_u16; dw + 2],
+            )
+        },
+        |(tmp, even, odd), dy, drow| {
             let cy = (dy * 2) as isize;
             let r = |o: isize| src.row(clamp_index(cy + o, sh));
-            let (r0, r1, r2, r3, r4) = (r(-2), r(-1), r(0), r(1), r(2));
-            for (x, t) in tmp.iter_mut().enumerate() {
-                let [a, b, c, d, e] = [r0[x], r1[x], r2[x], r3[x], r4[x]].map(u16::from);
-                *t = a + 4 * (b + d) + 6 * c + e;
-            }
-            let at = |x: isize| u32::from(tmp[clamp_index(x, sw)]);
-            // Interior outputs (cx - 2 >= 0 and cx + 2 < sw) index directly.
-            let interior = if sw >= 5 { (sw - 3) / 2 } else { 0 };
-            for (dx, d) in drow[..dw].iter_mut().enumerate() {
-                let cx = dx * 2;
-                let v = if dx >= 1 && dx <= interior {
-                    let t = &tmp[cx - 2..cx + 3];
-                    u32::from(t[0] + 4 * (t[1] + t[3]) + 6 * t[2] + t[4])
-                } else {
-                    let c = cx as isize;
-                    at(c - 2) + 4 * (at(c - 1) + at(c + 1)) + 6 * at(c) + at(c + 2)
-                };
-                *d = ((v + 128) >> 8) as u8;
-            }
+            vertical_5tap(&mut tmp[2..2 + sw], [r(-2), r(-1), r(0), r(1), r(2)]);
+            let (first, last) = (tmp[2], tmp[sw + 1]);
+            tmp[..2].fill(first);
+            tmp[sw + 2..].fill(last);
+            horizontal_5tap_decimate(&mut drow[..dw], tmp, even, odd);
         },
     );
     Ok(())
+}
+
+/// `out[x] = r0[x] + 4 * (r1[x] + r3[x]) + 6 * r2[x] + r4[x]`.
+fn vertical_5tap(out: &mut [u16], [r0, r1, r2, r3, r4]: [&[u8]; 5]) {
+    dispatch(|| {
+        let rows = r0.iter().zip(r1).zip(r2).zip(r3).zip(r4);
+        for (t, ((((&a, &b), &c), &d), &e)) in out.iter_mut().zip(rows) {
+            let [a, b, c, d, e] = [a, b, c, d, e].map(u16::from);
+            *t = a + 4 * (b + d) + 6 * c + e;
+        }
+    });
+}
+
+/// 5-tap filter of `padded` (two extra samples per side) sampled at every second position.
+fn horizontal_5tap_decimate(out: &mut [u8], padded: &[u16], even: &mut [u16], odd: &mut [u16]) {
+    dispatch(|| {
+        for ((p, e), o) in padded
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(even.iter_mut())
+            .zip(odd.iter_mut())
+        {
+            *e = p[0];
+            *o = p[1];
+        }
+        // Output `i` is centered on `even[i + 1]`.
+        let n = out.len();
+        let taps = even[..n]
+            .iter()
+            .zip(&odd[..n])
+            .zip(&even[1..=n])
+            .zip(&odd[1..=n])
+            .zip(&even[2..n + 2]);
+        for (d, ((((&a, &b), &c), &e), &f)) in out.iter_mut().zip(taps) {
+            *d = ((a + 4 * (b + e) + 6 * c + f + 128) >> 8) as u8;
+        }
+    });
 }
 
 /// Allocates and downsamples `src` by a factor of 2. See [`pyr_down_into`].

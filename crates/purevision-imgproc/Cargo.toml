@@ -11,8 +11,9 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["parallel"]
+default = ["parallel", "simd"]
 parallel = ["dep:rayon"]
+simd = ["purevision-core/simd"]
 
 [dependencies]
 purevision-core.workspace = true

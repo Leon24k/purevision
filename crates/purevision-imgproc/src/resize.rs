@@ -1,6 +1,6 @@
 //! Image resizing (nearest-neighbor and bilinear) for any 8-bit pixel type.
 
-use purevision_core::{Image, ImageView, Pixel, Result, VisionError};
+use purevision_core::{Image, ImageView, Pixel, Result, VisionError, dispatch};
 
 use crate::rows::for_each_row;
 
@@ -68,33 +68,100 @@ where
     let cols: Vec<_> = (0..width)
         .map(|dx| {
             let (x0, x1, w) = map(dx, scale_x, sw);
-            (x0 * ch, x1 * ch, w)
+            ((x0 * ch) as u32, (x1 * ch) as u32, w)
         })
         .collect();
 
     dst.resize_or_alloc(width, height)?;
     let stride = dst.stride();
+
+    // Exact 2x bilinear downscale samples the middle of each 2x2 block: a plain average.
+    if interpolation == Interpolation::Bilinear && ch == 1 && sw == 2 * width && sh == 2 * height {
+        // About 10 microseconds of work at 640x480: cheaper than waking the thread pool.
+        for dy in 0..height {
+            average_2x2(dst.row_mut(dy), src.row(2 * dy), src.row(2 * dy + 1));
+        }
+        return Ok(());
+    }
+
     for_each_row(
         dst.as_raw_slice_mut(),
         stride,
         height,
-        || (),
-        |(), dy, drow| {
+        || RowCache::new(width * ch),
+        |cache, dy, drow| {
             let (y0, y1, fy) = map(dy, scale_y, sh);
-            let (r0, r1) = (src.row(y0), src.row(y1));
-            for (d, &(x0, x1, fx)) in drow[..width * ch].chunks_exact_mut(ch).zip(&cols) {
-                let (a0, a1) = (&r0[x0..x0 + ch], &r0[x1..x1 + ch]);
-                let (b0, b1) = (&r1[x0..x0 + ch], &r1[x1..x1 + ch]);
-                for c in 0..ch {
-                    // Q11 horizontal blends (<= 255 << 11), then a Q22 vertical blend: fits u32.
-                    let top = u32::from(a0[c]) * (ONE - fx) + u32::from(a1[c]) * fx;
-                    let bot = u32::from(b0[c]) * (ONE - fx) + u32::from(b1[c]) * fx;
-                    d[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
-                }
+            // Consecutive output rows usually share a source row: reuse its horizontal pass.
+            if cache.bot_y == Some(y0) {
+                std::mem::swap(&mut cache.top, &mut cache.bot);
+                (cache.top_y, cache.bot_y) = (cache.bot_y, cache.top_y);
             }
+            if cache.top_y != Some(y0) {
+                blend_columns::<P>(&mut cache.top, src.row(y0), &cols);
+                cache.top_y = Some(y0);
+            }
+            if cache.bot_y != Some(y1) {
+                blend_columns::<P>(&mut cache.bot, src.row(y1), &cols);
+                cache.bot_y = Some(y1);
+            }
+            blend_rows(&mut drow[..width * ch], &cache.top, &cache.bot, fy);
         },
     );
     Ok(())
+}
+
+/// Horizontally blended source rows kept between output rows (per worker).
+struct RowCache {
+    top: Vec<u32>,
+    bot: Vec<u32>,
+    top_y: Option<usize>,
+    bot_y: Option<usize>,
+}
+
+impl RowCache {
+    fn new(len: usize) -> Self {
+        Self {
+            top: vec![0; len],
+            bot: vec![0; len],
+            top_y: None,
+            bot_y: None,
+        }
+    }
+}
+
+/// `dst[x] = round(mean of the 2x2 block)`; identical to the general Q11 path at scale 2.
+fn average_2x2(dst: &mut [u8], r0: &[u8], r1: &[u8]) {
+    dispatch(|| {
+        for ((d, a), b) in dst
+            .iter_mut()
+            .zip(r0.as_chunks::<2>().0)
+            .zip(r1.as_chunks::<2>().0)
+        {
+            let sum = u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]);
+            *d = ((sum + 2) >> 2) as u8;
+        }
+    });
+}
+
+/// Horizontal pass: Q11 blend of the two source taps of every output column. Generic over the
+/// pixel type so the channel count is a compile-time constant.
+fn blend_columns<P: Pixel>(out: &mut [u32], row: &[u8], cols: &[(u32, u32, u32)]) {
+    let ch = P::CHANNELS;
+    for (o, &(x0, x1, fx)) in out.chunks_exact_mut(ch).zip(cols) {
+        let (a, b) = (&row[x0 as usize..][..ch], &row[x1 as usize..][..ch]);
+        for c in 0..ch {
+            o[c] = u32::from(a[c]) * (ONE - fx) + u32::from(b[c]) * fx;
+        }
+    }
+}
+
+/// Vertical pass: Q11 blend of two horizontally blended rows (Q22 total, fits u32).
+fn blend_rows(dst: &mut [u8], top: &[u32], bot: &[u32], fy: u32) {
+    dispatch(|| {
+        for ((d, &t), &b) in dst.iter_mut().zip(top).zip(bot) {
+            *d = ((t * (ONE - fy) + b * fy + (1 << 21)) >> 22) as u8;
+        }
+    });
 }
 
 /// Allocates and resizes `src`. See [`resize_into`].

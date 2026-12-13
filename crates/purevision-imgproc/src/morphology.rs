@@ -1,8 +1,8 @@
 //! Binary / grayscale morphology with square structuring elements (erode, dilate, open, close).
 
-use purevision_core::{Gray8, Image, ImageView, Result};
+use purevision_core::{Gray8, Image, ImageView, Result, dispatch};
 
-use crate::rows::for_each_row;
+use crate::rows::for_each_band;
 
 /// Morphological operation kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,50 +79,52 @@ fn min_max_into<const MIN: bool>(
     dst: &mut Image<Gray8>,
     radius: usize,
 ) -> Result<()> {
-    let op = |a: u8, b: u8| if MIN { a.min(b) } else { a.max(b) };
     let (width, height) = (src.width(), src.height());
     dst.resize_or_alloc(width, height)?;
-
-    // Horizontal pass: fold in the source row shifted left and right by 1..=radius.
-    // ponytail: O(radius) per pixel; switch to van Herk/Gil-Werman if large kernels matter.
-    let mut temp = vec![0_u8; width * height];
-    for_each_row(
-        &mut temp,
-        width,
-        height,
-        || (),
-        |(), y, trow| {
-            let srow = src.row(y);
-            trow.copy_from_slice(srow);
-            for k in 1..=radius.min(width - 1) {
-                for (t, &s) in trow[..width - k].iter_mut().zip(&srow[k..]) {
-                    *t = op(*t, s);
-                }
-                for (t, &s) in trow[k..].iter_mut().zip(&srow[..width - k]) {
-                    *t = op(*t, s);
-                }
-            }
-        },
-    );
-
-    // Vertical pass: combine the rows y-radius..=y+radius of the horizontal result.
     let stride = dst.stride();
-    for_each_row(
+    let rx = radius.min(width - 1);
+
+    // Each band runs the horizontal pass for its rows (plus `radius` above and below) into a
+    // small scratch buffer, then the vertical pass over that buffer.
+    // ponytail: O(radius) per pixel; switch to van Herk/Gil-Werman if large kernels matter.
+    for_each_band(
         dst.as_raw_slice_mut(),
         stride,
         height,
-        || (),
-        |(), y, drow| {
-            let drow = &mut drow[..width];
-            let lo = y.saturating_sub(radius);
-            let hi = (y + radius).min(height - 1);
-            drow.copy_from_slice(&temp[lo * width..(lo + 1) * width]);
-            for sy in (lo + 1)..=hi {
-                for (d, &t) in drow.iter_mut().zip(&temp[sy * width..(sy + 1) * width]) {
-                    *d = op(*d, t);
+        Vec::<u8>::new,
+        |temp, y0, rows| {
+            let y1 = y0 + rows.len().div_ceil(stride);
+            let (lo, hi) = (y0.saturating_sub(radius), (y1 + radius).min(height));
+            temp.resize((hi - lo) * width, 0);
+            for (sy, trow) in (lo..hi).zip(temp.chunks_exact_mut(width)) {
+                let srow = src.row(sy);
+                trow.copy_from_slice(srow);
+                // Fold in the source row shifted left and right by 1..=radius.
+                for k in 1..=rx {
+                    fold::<MIN>(&mut trow[..width - k], &srow[k..]);
+                    fold::<MIN>(&mut trow[k..], &srow[..width - k]);
+                }
+            }
+            for (y, drow) in (y0..y1).zip(rows.chunks_mut(stride)) {
+                let drow = &mut drow[..width];
+                let first = y.saturating_sub(radius);
+                let last = (y + radius).min(height - 1);
+                let row = |sy: usize| &temp[(sy - lo) * width..(sy - lo + 1) * width];
+                drow.copy_from_slice(row(first));
+                for sy in first + 1..=last {
+                    fold::<MIN>(drow, row(sy));
                 }
             }
         },
     );
     Ok(())
+}
+
+/// `acc[i] = min(acc[i], other[i])` (or `max` when `MIN` is false).
+fn fold<const MIN: bool>(acc: &mut [u8], other: &[u8]) {
+    dispatch(|| {
+        for (a, &o) in acc.iter_mut().zip(other) {
+            *a = if MIN { (*a).min(o) } else { (*a).max(o) };
+        }
+    });
 }

@@ -1,7 +1,7 @@
 //! Shi-Tomasi minimum-eigenvalue corner detector (`good_features_to_track`).
 
 use purevision_core::{Gray8, ImageView, Point2f, Result, VisionError};
-use purevision_imgproc::sobel_gradients;
+use purevision_imgproc::corner_min_eigen_val;
 
 use crate::KeyPoint;
 
@@ -53,42 +53,9 @@ pub fn good_features_to_track(
         return Ok(Vec::new());
     }
 
-    let (gx, gy) = sobel_gradients(src)?;
-
-    // Compute Shi-Tomasi response (minimum eigenvalue of the 2x2 structure tensor)
-    let mut response = vec![0.0_f32; w * h];
-    let mut max_resp = 0.0_f32;
-
-    for y in r..(h - r) {
-        for x in r..(w - r) {
-            let mut sxx = 0.0_f32;
-            let mut syy = 0.0_f32;
-            let mut sxy = 0.0_f32;
-
-            for wy in (y - r)..=(y + r) {
-                let gx_row = gx.row(wy);
-                let gy_row = gy.row(wy);
-                for wx in (x - r)..=(x + r) {
-                    let ix = gx_row[wx];
-                    let iy = gy_row[wx];
-                    sxx += ix * ix;
-                    syy += iy * iy;
-                    sxy += ix * iy;
-                }
-            }
-
-            let trace = sxx + syy;
-            let diff = sxx - syy;
-            let disc = (diff * diff + 4.0 * sxy * sxy).sqrt();
-            let min_eig = 0.5 * (trace - disc);
-            if min_eig > 0.0 {
-                response[y * w + x] = min_eig;
-                if min_eig > max_resp {
-                    max_resp = min_eig;
-                }
-            }
-        }
-    }
+    // Shi-Tomasi response: minimum eigenvalue of the windowed structure tensor.
+    let response = corner_min_eigen_val(src, r)?.into_vec();
+    let max_resp = response.iter().copied().fold(0.0_f32, f32::max);
 
     if max_resp <= 0.0 {
         return Ok(Vec::new());

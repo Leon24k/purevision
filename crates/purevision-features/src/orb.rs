@@ -137,11 +137,16 @@ fn process_level(
             let (x, y) = (kp.pt.x as usize, kp.pt.y as usize);
             x >= BORDER && y >= BORDER && x < w - BORDER && y < h - BORDER
         })
-        .map(|mut kp| {
-            kp.response = harris_response(view, kp.pt.x as usize, kp.pt.y as usize);
-            kp
-        })
         .collect();
+    // Like OpenCV: keep the 2 * quota strongest FAST corners, then rank those by the (much
+    // costlier) Harris response.
+    if kps.len() > 2 * quota && quota > 0 {
+        kps.select_nth_unstable_by(2 * quota, |a, b| b.response.total_cmp(&a.response));
+        kps.truncate(2 * quota);
+    }
+    for kp in &mut kps {
+        kp.response = harris_response(view, kp.pt.x as usize, kp.pt.y as usize);
+    }
     kps.sort_by(|a, b| b.response.total_cmp(&a.response));
     kps.truncate(quota);
 
@@ -159,19 +164,23 @@ fn process_level(
 /// Harris corner response `det(M) - 0.04 * trace(M)^2` over a 7x7 block of Sobel gradients.
 /// Caller guarantees a 4 px margin around `(x, y)`.
 fn harris_response(img: ImageView<'_, Gray8>, x: usize, y: usize) -> f32 {
-    let at = |xx: usize, yy: usize| f32::from(img.row(yy)[xx]);
-    let (mut sxx, mut syy, mut sxy) = (0.0_f32, 0.0_f32, 0.0_f32);
-    for yy in (y - 3)..=(y + 3) {
-        for xx in (x - 3)..=(x + 3) {
-            let ix = (at(xx + 1, yy - 1) + 2.0 * at(xx + 1, yy) + at(xx + 1, yy + 1))
-                - (at(xx - 1, yy - 1) + 2.0 * at(xx - 1, yy) + at(xx - 1, yy + 1));
-            let iy = (at(xx - 1, yy + 1) + 2.0 * at(xx, yy + 1) + at(xx + 1, yy + 1))
-                - (at(xx - 1, yy - 1) + 2.0 * at(xx, yy - 1) + at(xx + 1, yy - 1));
-            sxx += ix * ix;
-            syy += iy * iy;
-            sxy += ix * iy;
+    // Integer Sobel over the 9x9 neighborhood rows; sums stay far below i64 limits.
+    let rows: [&[u8]; 9] = std::array::from_fn(|i| &img.row(y + i - 4)[x - 4..=x + 4]);
+    let (mut sxx, mut syy, mut sxy) = (0_i64, 0_i64, 0_i64);
+    for r in 1..8 {
+        let (top, mid, bot) = (rows[r - 1], rows[r], rows[r + 1]);
+        for c in 1..8 {
+            let at = |row: &[u8], i: usize| i32::from(row[i]);
+            let ix = (at(top, c + 1) + 2 * at(mid, c + 1) + at(bot, c + 1))
+                - (at(top, c - 1) + 2 * at(mid, c - 1) + at(bot, c - 1));
+            let iy = (at(bot, c - 1) + 2 * at(bot, c) + at(bot, c + 1))
+                - (at(top, c - 1) + 2 * at(top, c) + at(top, c + 1));
+            sxx += i64::from(ix * ix);
+            syy += i64::from(iy * iy);
+            sxy += i64::from(ix * iy);
         }
     }
+    let (sxx, syy, sxy) = (sxx as f32, syy as f32, sxy as f32);
     let trace = sxx + syy;
     sxx * syy - sxy * sxy - 0.04 * trace * trace
 }

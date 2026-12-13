@@ -39,3 +39,32 @@ where
         f(&mut s, y, row);
     }
 }
+
+/// Rows per band in [`for_each_band`]: small enough that a band's intermediate rows stay in cache.
+const BAND_ROWS: usize = 16;
+
+/// Calls `f(scratch, y0, rows)` for consecutive bands of up to [`BAND_ROWS`] rows (`rows` holds
+/// `stride` elements per row, the last row may be shorter). Two-pass filters use this to keep
+/// their intermediate result in a small per-worker buffer instead of a full-image temporary.
+pub(crate) fn for_each_band<T, S, I, F>(data: &mut [T], stride: usize, height: usize, init: I, f: F)
+where
+    T: Send,
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, usize, &mut [T]) + Sync + Send,
+{
+    let len = (stride * height).min(data.len());
+    let data = &mut data[..len];
+
+    #[cfg(feature = "parallel")]
+    if len >= PARALLEL_PIXEL_THRESHOLD && rayon::current_num_threads() > 1 {
+        data.par_chunks_mut(stride * BAND_ROWS)
+            .enumerate()
+            .for_each_init(init, |s, (b, rows)| f(s, b * BAND_ROWS, rows));
+        return;
+    }
+
+    let mut s = init();
+    for (b, rows) in data.chunks_mut(stride * BAND_ROWS).enumerate() {
+        f(&mut s, b * BAND_ROWS, rows);
+    }
+}

@@ -8,6 +8,7 @@
 pub mod canny;
 pub mod color;
 pub mod contours;
+pub mod corners;
 pub mod filter;
 pub mod morphology;
 pub mod pyramid;
@@ -23,6 +24,7 @@ pub use color::{
     rgb_to_gray_into, rgba_to_gray, rgba_to_gray_into,
 };
 pub use contours::{Contour, find_contours};
+pub use corners::{corner_min_eigen_val, corner_min_eigen_val_into};
 pub use filter::{
     box_blur, box_blur_into, gaussian_blur, gaussian_blur_into, gaussian_kernel_1d,
     sobel_gradients, sobel_gradients_into,

@@ -13,10 +13,13 @@ categories.workspace = true
 [features]
 default = ["image-interop"]
 image-interop = ["dep:image"]
+# Run-time selection of AVX2 / AVX-512 code paths on x86-64.
+simd = ["dep:pulp"]
 
 [dependencies]
 thiserror.workspace = true
 image = { workspace = true, optional = true }
+pulp = { workspace = true, optional = true }
 
 [lints]
 workspace = true

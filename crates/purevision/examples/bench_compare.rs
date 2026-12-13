@@ -98,6 +98,7 @@ fn main() -> Result<()> {
     let mut mask = Image::<Gray8>::new(W, H)?;
     otsu_threshold_into(blurred.as_view(), &mut mask)?;
     let mut out = Image::<Gray8>::new(W, H)?;
+    let mut half = Image::<Gray8>::new(W / 2, H / 2)?;
     let tilt = Homography::from_rows([[0.95, 0.1, 10.0], [-0.08, 0.97, 5.0], [1e-4, 5e-5, 1.0]]);
     let orb = OrbParams::default();
     let (_, descs) = detect_and_compute_orb(g1.as_view(), orb)?;
@@ -128,7 +129,7 @@ fn main() -> Result<()> {
     };
     row(
         "rgb_to_gray",
-        median_ms(|| drop(black_box(rgb_to_gray(rgb1.as_view())))),
+        median_ms(|| rgb_to_gray_into(rgb1.as_view(), &mut out).unwrap()),
     );
     row(
         "gaussian_blur_s1.4",
@@ -161,17 +162,12 @@ fn main() -> Result<()> {
     row(
         "resize_bilinear_320x240",
         median_ms(|| {
-            drop(black_box(resize(
-                g1.as_view(),
-                320,
-                240,
-                Interpolation::Bilinear,
-            )));
+            resize_into(g1.as_view(), &mut half, 320, 240, Interpolation::Bilinear).unwrap();
         }),
     );
     row(
         "pyr_down",
-        median_ms(|| drop(black_box(pyr_down(g1.as_view())))),
+        median_ms(|| pyr_down_into(g1.as_view(), &mut half).unwrap()),
     );
     row(
         "warp_perspective_bilinear",

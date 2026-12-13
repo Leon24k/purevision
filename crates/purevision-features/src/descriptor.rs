@@ -1,6 +1,6 @@
 //! Rotated 256-bit binary descriptors (BRIEF/rBRIEF foundation for ORB) and Hamming matching.
 
-use purevision_core::{Gray8, ImageView};
+use purevision_core::{Gray8, ImageView, dispatch};
 
 use crate::KeyPoint;
 
@@ -60,6 +60,13 @@ pub fn estimate_orientation(src: ImageView<'_, Gray8>, x: usize, y: usize, radiu
     m01.atan2(m10)
 }
 
+/// `v.round() as isize` (half away from zero) without the libm call baseline `x86_64` needs.
+#[inline]
+fn round(v: f32) -> isize {
+    let r = (v.abs() + 0.5) as isize;
+    if v < 0.0 { -r } else { r }
+}
+
 /// Computes deterministic rotated 256-bit binary descriptors around each valid keypoint.
 ///
 /// Returns `(kept_keypoints, descriptors)` filtering out keypoints too close to image borders (`< 16 px`).
@@ -89,10 +96,10 @@ pub fn compute_rbrief_descriptors(
 
         let mut words = [0_u64; 4];
         for (bit, &(x1, y1, x2, y2)) in pattern.iter().enumerate() {
-            let rx1 = (f32::from(x1) * cos_a - f32::from(y1) * sin_a).round() as isize;
-            let ry1 = (f32::from(x1) * sin_a + f32::from(y1) * cos_a).round() as isize;
-            let rx2 = (f32::from(x2) * cos_a - f32::from(y2) * sin_a).round() as isize;
-            let ry2 = (f32::from(x2) * sin_a + f32::from(y2) * cos_a).round() as isize;
+            let rx1 = round(f32::from(x1) * cos_a - f32::from(y1) * sin_a);
+            let ry1 = round(f32::from(x1) * sin_a + f32::from(y1) * cos_a);
+            let rx2 = round(f32::from(x2) * cos_a - f32::from(y2) * sin_a);
+            let ry2 = round(f32::from(x2) * sin_a + f32::from(y2) * cos_a);
 
             let p1 = src.row((cy + ry1) as usize)[(cx + rx1) as usize];
             let p2 = src.row((cy + ry2) as usize)[(cx + rx2) as usize];
@@ -128,16 +135,19 @@ pub fn match_hamming(
         let mut second_dist = u32::MAX;
         let mut best_idx = 0_usize;
 
-        for (ti, &td) in train.iter().enumerate() {
-            let d = qd.hamming_distance(td);
-            if d < best_dist {
-                second_dist = best_dist;
-                best_dist = d;
-                best_idx = ti;
-            } else if d < second_dist {
-                second_dist = d;
+        // Dispatched so `count_ones` becomes a `popcnt` instruction where the CPU has one.
+        dispatch(|| {
+            for (ti, &td) in train.iter().enumerate() {
+                let d = qd.hamming_distance(td);
+                if d < best_dist {
+                    second_dist = best_dist;
+                    best_dist = d;
+                    best_idx = ti;
+                } else if d < second_dist {
+                    second_dist = d;
+                }
             }
-        }
+        });
 
         if best_dist > max_distance {
             continue;
@@ -169,10 +179,12 @@ pub fn match_hamming_cross_check(
     max_distance: u32,
 ) -> Vec<DescriptorMatch> {
     let best = |d: BinaryDescriptor, set: &[BinaryDescriptor]| {
-        set.iter()
-            .enumerate()
-            .map(|(i, &o)| (d.hamming_distance(o), i))
-            .min()
+        dispatch(|| {
+            set.iter()
+                .enumerate()
+                .map(|(i, &o)| (d.hamming_distance(o), i))
+                .min()
+        })
     };
     let mut matches: Vec<DescriptorMatch> = query
         .iter()

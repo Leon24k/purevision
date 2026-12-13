@@ -11,7 +11,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["parallel", "image-interop", "mjpeg"]
+default = ["parallel", "simd", "image-interop", "mjpeg"]
+simd = ["purevision-imgproc/simd", "purevision-features/simd", "purevision-video/simd"]
 parallel = ["purevision-imgproc/parallel", "purevision-features/parallel", "purevision-video/parallel"]
 image-interop = ["purevision-core/image-interop"]
 mjpeg = ["purevision-io/mjpeg"]

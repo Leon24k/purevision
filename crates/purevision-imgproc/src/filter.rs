@@ -1,8 +1,8 @@
 //! Separable Gaussian blur, fast box blur, and Sobel gradient operators.
 
-use purevision_core::{Gray8, GrayF32, Image, ImageView, Result, VisionError};
+use purevision_core::{Gray8, GrayF32, Image, ImageView, Result, VisionError, dispatch};
 
-use crate::rows::for_each_row;
+use crate::rows::{for_each_band, for_each_row};
 
 /// Builds a normalized 1D symmetric Gaussian kernel for the given `sigma`.
 pub fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>> {
@@ -57,57 +57,96 @@ pub fn gaussian_blur_into(
     let height = src.height();
     dst.resize_or_alloc(width, height)?;
 
-    // Q8 fixed point (weights sum to 256), like OpenCV's 8-bit path: the horizontal pass keeps
-    // `sum(w * p) <= 256 * 255` in u16, the vertical pass accumulates u16 * Q8 in u32. Integer
-    // lanes are twice as wide as f32 and the intermediate image is half the size.
-    // ponytail: one width*height u16 temp per call; move it into a caller-owned scratch if it shows up in profiles.
-    let mut temp = vec![0_u16; width * height];
-    for_each_row(
-        &mut temp,
-        width,
-        height,
-        || vec![0_u16; width + 2 * radius],
-        |padded, y, trow| {
-            let srow = src.row(y);
-            for (p, &v) in padded[radius..radius + width].iter_mut().zip(srow) {
-                *p = u16::from(v);
-            }
-            for i in 0..radius {
-                padded[i] = u16::from(srow[clamp_index(i as isize - radius as isize, width)]);
-                padded[radius + width + i] =
-                    u16::from(srow[clamp_index((width + i) as isize, width)]);
-            }
-            trow.fill(0);
-            for (k, &kw) in kernel.iter().enumerate() {
-                for (t, &p) in trow.iter_mut().zip(&padded[k..k + width]) {
-                    *t += kw * p;
-                }
-            }
-        },
-    );
-
+    // Q8 fixed point (weights sum to 256), like OpenCV's 8-bit path. Everything stays in u16
+    // lanes: the horizontal pass keeps `sum(w * p) <= 256 * 255`, and the vertical pass uses the
+    // high half of a 16x16 multiply (`pmulhuw`), which SSE2 has while it lacks a 32-bit multiply.
+    // Each band filters its own rows (plus `radius` above and below) into a small scratch buffer.
+    // Vertical weights for `add_mulhi`: the center tap as `w << 8`, mirrored taps as `w << 9`
+    // because they multiply the rounded average of the two rows.
+    let side: Vec<u16> = kernel[..radius].iter().map(|&w| w << 9).collect();
+    let center = (u32::from(kernel[radius]) << 8).min(u32::from(u16::MAX)) as u16;
     let stride = dst.stride();
-    for_each_row(
+    for_each_band(
         dst.as_raw_slice_mut(),
         stride,
         height,
-        || vec![0_u32; width],
-        |acc, y, drow| {
-            acc.fill(1 << 15); // rounding
-            for (k, &kw) in kernel.iter().enumerate() {
-                let sy = clamp_index(y as isize + k as isize - radius as isize, height);
-                let kw = u32::from(kw);
-                for (a, &t) in acc.iter_mut().zip(&temp[sy * width..(sy + 1) * width]) {
-                    *a += kw * u32::from(t);
+        || {
+            (
+                vec![0_u16; width + 2 * radius],
+                Vec::<u16>::new(),
+                vec![0_u16; width],
+            )
+        },
+        |(padded, temp, acc), y0, rows| {
+            let y1 = y0 + rows.len().div_ceil(stride);
+            let (lo, hi) = (y0.saturating_sub(radius), (y1 + radius).min(height));
+            temp.resize((hi - lo) * width, 0);
+            for (sy, trow) in (lo..hi).zip(temp.chunks_exact_mut(width)) {
+                let srow = src.row(sy);
+                let (left, rest) = padded.split_at_mut(radius);
+                let (mid, right) = rest.split_at_mut(width);
+                left.fill(u16::from(srow[0]));
+                right.fill(u16::from(srow[width - 1]));
+                for (p, &v) in mid.iter_mut().zip(srow) {
+                    *p = u16::from(v);
+                }
+                // Symmetric kernel: fold mirrored taps, halving the multiplies.
+                let center = kernel[radius];
+                for (t, &p) in trow.iter_mut().zip(&padded[radius..]) {
+                    *t = center * p;
+                }
+                for (k, &kw) in kernel[..radius].iter().enumerate() {
+                    let (a, b) = (&padded[k..k + width], &padded[2 * radius - k..][..width]);
+                    add_scaled_pair(trow, a, b, kw);
                 }
             }
-            for (d, &v) in drow[..width].iter_mut().zip(acc.iter()) {
-                *d = (v >> 16) as u8;
+            for (y, drow) in (y0..y1).zip(rows.chunks_mut(stride)) {
+                let row = |o: isize| {
+                    let sy = clamp_index(y as isize + o, height) - lo;
+                    &temp[sy * width..(sy + 1) * width]
+                };
+                acc.fill(128); // rounding
+                add_mulhi(acc, row(0), center);
+                for (k, &kw) in side.iter().enumerate() {
+                    let o = (radius - k) as isize;
+                    add_mulhi_avg(acc, row(-o), row(o), kw);
+                }
+                for (d, &v) in drow[..width].iter_mut().zip(acc.iter()) {
+                    *d = (v >> 8) as u8;
+                }
             }
         },
     );
 
     Ok(())
+}
+
+/// `acc[i] += kw * (a[i] + b[i])` (wrapping never happens for Q8 kernels on 8-bit data).
+fn add_scaled_pair(acc: &mut [u16], a: &[u16], b: &[u16], kw: u16) {
+    dispatch(|| {
+        for ((t, &a), &b) in acc.iter_mut().zip(a).zip(b) {
+            *t += kw * (a + b);
+        }
+    });
+}
+
+/// `acc[i] += (t[i] * kw) >> 16`: one `pmulhuw` per vector of pixels.
+fn add_mulhi(acc: &mut [u16], t: &[u16], kw: u16) {
+    dispatch(|| {
+        for (a, &t) in acc.iter_mut().zip(t) {
+            *a += ((u32::from(t) * u32::from(kw)) >> 16) as u16;
+        }
+    });
+}
+
+/// `acc[i] += (avg(a[i], b[i]) * kw) >> 16` with the rounded average `pavgw` computes.
+fn add_mulhi_avg(acc: &mut [u16], a: &[u16], b: &[u16], kw: u16) {
+    dispatch(|| {
+        for ((acc, &a), &b) in acc.iter_mut().zip(a).zip(b) {
+            let avg = (u32::from(a) + u32::from(b) + 1) >> 1;
+            *acc += ((avg * u32::from(kw)) >> 16) as u16;
+        }
+    });
 }
 
 /// Quantizes a normalized kernel to Q8 integer weights summing exactly to 256.
@@ -278,18 +317,22 @@ pub(crate) fn sobel_row(top: &[u8], mid: &[u8], bot: &[u8], out: &mut [i16], ver
     let (t0, t1, t2) = (&top[..n], &top[1..=n], &top[2..n + 2]);
     let (b0, b1, b2) = (&bot[..n], &bot[1..=n], &bot[2..n + 2]);
     if vertical {
-        for i in 0..n {
-            let b = i16::from(b0[i]) + 2 * i16::from(b1[i]) + i16::from(b2[i]);
-            let t = i16::from(t0[i]) + 2 * i16::from(t1[i]) + i16::from(t2[i]);
-            interior[i] = b - t;
-        }
+        dispatch(|| {
+            for i in 0..n {
+                let b = i16::from(b0[i]) + 2 * i16::from(b1[i]) + i16::from(b2[i]);
+                let t = i16::from(t0[i]) + 2 * i16::from(t1[i]) + i16::from(t2[i]);
+                interior[i] = b - t;
+            }
+        });
     } else {
         let (m0, m2) = (&mid[..n], &mid[2..n + 2]);
-        for i in 0..n {
-            interior[i] = (i16::from(t2[i]) - i16::from(t0[i]))
-                + 2 * (i16::from(m2[i]) - i16::from(m0[i]))
-                + (i16::from(b2[i]) - i16::from(b0[i]));
-        }
+        dispatch(|| {
+            for i in 0..n {
+                interior[i] = (i16::from(t2[i]) - i16::from(t0[i]))
+                    + 2 * (i16::from(m2[i]) - i16::from(m0[i]))
+                    + (i16::from(b2[i]) - i16::from(b0[i]));
+            }
+        });
     }
     out[0] = first;
     out[w - 1] = last;

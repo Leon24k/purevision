@@ -1,11 +1,14 @@
 //! Fast color-space conversions supporting packed RGB/BGR/RGBA/BGRA and camera YUYV/NV12 formats.
 
+#![allow(clippy::inline_always)] // helpers must be compiled for the dispatched CPU
+
 use purevision_core::{
     Bgr8, Bgra8, Frame, Gray8, Image, ImageView, Pixel, PixelFormat, Result, Rgb8, Rgba8,
     VisionError,
 };
 
 use crate::rows::for_each_row;
+use purevision_core::dispatch;
 
 /// BT.601 fixed-point luma from a pixel whose red / blue channels sit at offsets `R` / `B`.
 fn packed_to_gray_into<P, const R: usize, const B: usize>(
@@ -24,18 +27,26 @@ where
         height,
         || (),
         |(), y, drow| {
-            for (d, px) in drow[..width]
-                .iter_mut()
-                .zip(src.row(y).chunks_exact(P::CHANNELS))
-            {
-                let r = u32::from(px[R]);
-                let g = u32::from(px[1]);
-                let b = u32::from(px[B]);
-                *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
-            }
+            luma_row::<R, B>(&mut drow[..width], src.row(y), P::CHANNELS);
         },
     );
     Ok(())
+}
+
+/// One row of BT.601 luma. The weights sum to 256, so the sum fits u16 lanes.
+fn luma_row<const R: usize, const B: usize>(dst: &mut [u8], src: &[u8], channels: usize) {
+    // The channel count must be a compile-time constant for the loop to vectorize.
+    #[inline(always)]
+    fn luma<const CH: usize, const R: usize, const B: usize>(dst: &mut [u8], src: &[u8]) {
+        for (d, px) in dst.iter_mut().zip(src.as_chunks::<CH>().0) {
+            let (r, g, b) = (u16::from(px[R]), u16::from(px[1]), u16::from(px[B]));
+            *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+        }
+    }
+    match channels {
+        3 => dispatch(|| luma::<3, R, B>(dst, src)),
+        _ => dispatch(|| luma::<4, R, B>(dst, src)),
+    }
 }
 
 /// Converts an `Rgb8` view to grayscale using BT.601 fixed-point luma weights into `dst`.

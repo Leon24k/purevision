@@ -10,6 +10,23 @@ mod interop;
 mod pixel;
 mod pool;
 
+/// Runs `f` compiled for the best instruction set this CPU has (AVX2 / AVX-512 on `x86_64`),
+/// chosen at run time, so the plain loops inside `f` auto-vectorize with wider registers.
+/// Without the `simd` feature it just calls `f`. Internal plumbing shared by the operator crates.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(clippy::inline_always)] // `f` must be inlined into the dispatched function
+pub fn dispatch<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "simd")]
+    {
+        pulp::Arch::new().dispatch(f)
+    }
+    #[cfg(not(feature = "simd"))]
+    {
+        f()
+    }
+}
+
 pub use error::{Result, VisionError};
 pub use frame::Frame;
 pub use geometry::{Homography, Point2f, Point2i, Rect, Size};

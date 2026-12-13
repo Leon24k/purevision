@@ -1,12 +1,12 @@
 //! Perspective (homography) image warping.
 
-use purevision_core::{Homography, Image, ImageView, Pixel, Result, VisionError};
+use purevision_core::{Homography, Image, ImageView, Pixel, Result, VisionError, dispatch};
 
 use crate::resize::Interpolation;
 use crate::rows::for_each_row;
 
 const ONE: u32 = 1 << 11;
-const ONE_F: f64 = 2048.0;
+const ONE_F: f32 = 2048.0;
 
 /// Warps `src` by `h` (mapping source coordinates to destination coordinates) into a
 /// `width` x `height` destination. Destination pixels whose pre-image falls outside `src` are `0`.
@@ -39,63 +39,118 @@ where
         reason: "homography is singular",
     })?;
     dst.resize_or_alloc(width, height)?;
-    let (sw, sh) = (src.width() as f64, src.height() as f64);
     let ch = P::CHANNELS;
-    let m = inv.m;
+    // f32 is ample here: source coordinates are accurate to ~1e-4 px at image sizes up to 4096.
+    let m = inv.normalized().m.map(|r| r.map(|v| v as f32));
     let stride = dst.stride();
 
+    let (sw, sh) = (src.width() as f32, src.height() as f32);
+    // Destination x as floats: an integer-to-float conversion inside the loop blocks vectorization.
+    let ramp: Vec<f32> = (0..width).map(|x| x as f32).collect();
     for_each_row(
         dst.as_raw_slice_mut(),
         stride,
         height,
-        || vec![(0.0_f64, 0.0_f64); width],
-        |coords, y, drow| {
-            let yf = y as f64;
-            // Row-constant parts of the projective transform.
-            let (bx, by, bw) = (
-                m[0][1] * yf + m[0][2],
-                m[1][1] * yf + m[1][2],
-                m[2][1] * yf + m[2][2],
-            );
-            // Pass 1: source coordinates for the whole row (branch-free, vectorizes).
-            for (x, c) in coords.iter_mut().enumerate() {
-                let xf = x as f64;
-                let inv_w = 1.0 / (m[2][0] * xf + bw);
-                *c = ((m[0][0] * xf + bx) * inv_w, (m[1][0] * xf + by) * inv_w);
-            }
-            // Pass 2: sample.
-            for (out, &(sx, sy)) in drow[..width * ch].chunks_exact_mut(ch).zip(coords.iter()) {
-                // `!(..)` also rejects NaN from points at infinity.
-                if !(sx > -0.5 && sy > -0.5 && sx < sw - 0.5 && sy < sh - 0.5) {
-                    out.fill(0);
-                    continue;
-                }
-                match interpolation {
-                    Interpolation::Nearest => {
-                        let px = src.pixel((sx + 0.5) as usize, (sy + 0.5) as usize);
-                        out.copy_from_slice(px);
-                    }
-                    Interpolation::Bilinear => {
-                        let (sx, sy) = (sx.max(0.0), sy.max(0.0));
-                        let (x0, y0) = (sx as usize, sy as usize);
-                        let x1 = (x0 + 1).min(src.width() - 1);
-                        let y1 = (y0 + 1).min(src.height() - 1);
-                        // Q11 weights; blends fit u32 (see `resize_into`).
-                        let fx = ((sx - x0 as f64) * ONE_F + 0.5) as u32;
-                        let fy = ((sy - y0 as f64) * ONE_F + 0.5) as u32;
-                        let (p00, p10) = (src.pixel(x0, y0), src.pixel(x1, y0));
-                        let (p01, p11) = (src.pixel(x0, y1), src.pixel(x1, y1));
-                        for c in 0..ch {
-                            let top = u32::from(p00[c]) * (ONE - fx) + u32::from(p10[c]) * fx;
-                            let bot = u32::from(p01[c]) * (ONE - fx) + u32::from(p11[c]) * fx;
-                            out[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
-                        }
-                    }
-                }
+        || (vec![0_u32; width], vec![0_u32; width]),
+        |(xs, ys), y, drow| {
+            project_row(xs, ys, &ramp, &m, y as f32, sw, sh);
+            let drow = &mut drow[..width * ch];
+            match interpolation {
+                Interpolation::Nearest => sample_nearest(drow, src, xs, ys),
+                Interpolation::Bilinear => sample_bilinear(drow, src, xs, ys),
             }
         },
     );
     Ok(())
+}
+
+/// Marks a destination pixel whose pre-image is outside the source.
+const OUTSIDE: u32 = u32::MAX;
+
+/// Source coordinates of every destination pixel of row `y` as Q11 fixed point (clamped to
+/// `>= 0`), or [`OUTSIDE`] in `xs`. Branch-free so it vectorizes.
+#[allow(clippy::needless_bitwise_bool)] // `&` keeps the loop branch-free
+fn project_row(
+    xs: &mut [u32],
+    ys: &mut [u32],
+    ramp: &[f32],
+    m: &[[f32; 3]; 3],
+    y: f32,
+    sw: f32,
+    sh: f32,
+) {
+    // Adding 2^23 to a float in `0..2^23` leaves its rounded value in the mantissa bits: a
+    // float-to-int conversion that vectorizes (a saturating `as` cast does not). Q11 coordinates
+    // stay below 2^23 up to 4096 px; larger images use the plain cast.
+    const MAGIC: f32 = 8_388_608.0;
+    let fast = sw <= 4096.0 && sh <= 4096.0;
+    let (bx, by, bw) = (
+        m[0][1] * y + m[0][2],
+        m[1][1] * y + m[1][2],
+        m[2][1] * y + m[2][2],
+    );
+    // One loop per conversion so the fast one has no saturating cast in its body.
+    let row = |to_q11: fn(f32) -> u32, xs: &mut [u32], ys: &mut [u32]| {
+        for ((qx, qy), &x) in xs.iter_mut().zip(ys.iter_mut()).zip(ramp) {
+            let inv_w = 1.0 / (m[2][0] * x + bw);
+            let sx = (m[0][0] * x + bx) * inv_w;
+            let sy = (m[1][0] * x + by) * inv_w;
+            // Written so that NaN (points at infinity) counts as outside.
+            let inside = (sx > -0.5) & (sy > -0.5) & (sx < sw - 0.5) & (sy < sh - 0.5);
+            let ix = to_q11(sx.max(0.0) * ONE_F);
+            *qx = if inside { ix } else { OUTSIDE };
+            *qy = to_q11(sy.max(0.0) * ONE_F);
+        }
+    };
+    if fast {
+        dispatch(|| row(|v| (v + MAGIC).to_bits() & 0x7F_FFFF, xs, ys));
+    } else {
+        dispatch(|| row(|v| (v + 0.5) as u32, xs, ys));
+    }
+}
+
+fn sample_nearest<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let half = ONE / 2;
+    let coords = xs.iter().zip(ys);
+    for (out, (&qx, &qy)) in drow.chunks_exact_mut(P::CHANNELS).zip(coords) {
+        if qx == OUTSIDE {
+            out.fill(0);
+        } else {
+            let (x, y) = (((qx + half) >> 11) as usize, ((qy + half) >> 11) as usize);
+            out.copy_from_slice(src.pixel(x.min(src.width() - 1), y.min(src.height() - 1)));
+        }
+    }
+}
+
+fn sample_bilinear<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let ch = P::CHANNELS;
+    let (max_x, max_y) = (src.width() - 1, src.height() - 1);
+    let coords = xs.iter().zip(ys);
+    for (out, (&qx, &qy)) in drow.chunks_exact_mut(ch).zip(coords) {
+        if qx == OUTSIDE {
+            out.fill(0);
+            continue;
+        }
+        // Q11 weights; blends fit u32 (see `resize_into`).
+        let (x0, y0) = (
+            ((qx >> 11) as usize).min(max_x),
+            ((qy >> 11) as usize).min(max_y),
+        );
+        let (fx, fy) = (qx & (ONE - 1), qy & (ONE - 1));
+        let (r0, r1) = (src.row(y0), src.row((y0 + 1).min(max_y)));
+        let (a, b) = (x0 * ch, (x0 + 1).min(max_x) * ch);
+        for c in 0..ch {
+            let top = u32::from(r0[a + c]) * (ONE - fx) + u32::from(r0[b + c]) * fx;
+            let bot = u32::from(r1[a + c]) * (ONE - fx) + u32::from(r1[b + c]) * fx;
+            out[c] = ((top * (ONE - fy) + bot * fy + (1 << 21)) >> 22) as u8;
+        }
+    }
 }
 
 /// Allocates and warps `src`. See [`warp_perspective_into`].

@@ -49,16 +49,19 @@ def main(d):
     lk_pts = cv2.goodFeaturesToTrack(g1, 40, 0.01, 10)
     mog = cv2.createBackgroundSubtractorMOG2()
     mog.apply(g1)
+    # Preallocated outputs, like the `*_into` calls on the Rust side.
+    out = np.empty((480, 640), np.uint8)
+    half = np.empty((240, 320), np.uint8)
 
     ops = {
-        "rgb_to_gray": lambda: cv2.cvtColor(rgb1, cv2.COLOR_RGB2GRAY),
+        "rgb_to_gray": lambda: cv2.cvtColor(rgb1, cv2.COLOR_RGB2GRAY, dst=out),
         "gaussian_blur_s1.4": lambda: cv2.GaussianBlur(g1, (0, 0), 1.4),
         "sobel_xy_f32": lambda: (cv2.Sobel(g1, cv2.CV_32F, 1, 0), cv2.Sobel(g1, cv2.CV_32F, 0, 1)),
         "canny_50_150": lambda: cv2.Canny(blurred, 50, 150, L2gradient=True),
         "otsu_threshold": lambda: cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU),
         "morph_open_5x5": lambda: cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel),
-        "resize_bilinear_320x240": lambda: cv2.resize(g1, (320, 240), interpolation=cv2.INTER_LINEAR),
-        "pyr_down": lambda: cv2.pyrDown(g1),
+        "resize_bilinear_320x240": lambda: cv2.resize(g1, (320, 240), dst=half, interpolation=cv2.INTER_LINEAR),
+        "pyr_down": lambda: cv2.pyrDown(g1, dst=half),
         "warp_perspective_bilinear": lambda: cv2.warpPerspective(g1, tilt, (640, 480), flags=cv2.INTER_LINEAR),
         "find_contours_external": lambda: cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE),
         "fast9_t20_nms": lambda: fast.detect(g1),

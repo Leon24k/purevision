@@ -28,6 +28,7 @@ purevision-io = { path = "crates/purevision-io", version = "1.0.1", default-feat
 
 thiserror = "2.0"
 rayon = "1.12"
+pulp = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 criterion = "0.8"
