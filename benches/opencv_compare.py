@@ -49,6 +49,7 @@ def main(d):
     lk_pts = cv2.goodFeaturesToTrack(g1, 40, 0.01, 10)
     mog = cv2.createBackgroundSubtractorMOG2()
     mog.apply(g1)
+    pv_edges = cv2.imread(f"{d}/pv_canny.png", cv2.IMREAD_GRAYSCALE)  # same edge map as the Rust side
     # Preallocated outputs, like the `*_into` calls on the Rust side.
     out = np.empty((480, 640), np.uint8)
     half = np.empty((240, 320), np.uint8)
@@ -63,6 +64,7 @@ def main(d):
         "resize_bilinear_320x240": lambda: cv2.resize(g1, (320, 240), dst=half, interpolation=cv2.INTER_LINEAR),
         "pyr_down": lambda: cv2.pyrDown(g1, dst=half),
         "warp_perspective_bilinear": lambda: cv2.warpPerspective(g1, tilt, (640, 480), flags=cv2.INTER_LINEAR),
+        "hough_lines_t80": lambda: cv2.HoughLines(pv_edges, 1, np.pi / 180, 80),
         "find_contours_external": lambda: cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE),
         "fast9_t20_nms": lambda: fast.detect(g1),
         "good_features_40": lambda: cv2.goodFeaturesToTrack(g1, 40, 0.01, 10),

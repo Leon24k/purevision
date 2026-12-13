@@ -61,3 +61,7 @@ workspace = true
 [[example]]
 name = "demo_reel"
 required-features = ["mjpeg"]
+
+[[example]]
+name = "camera_check"
+required-features = ["camera"]

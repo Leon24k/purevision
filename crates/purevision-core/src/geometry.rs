@@ -191,6 +191,32 @@ impl Homography {
         Self { m }
     }
 
+    /// Builds a homography from a 2x3 affine matrix (the last row becomes `[0, 0, 1]`).
+    #[inline]
+    pub const fn from_affine(m: [[f64; 3]; 2]) -> Self {
+        Self {
+            m: [m[0], m[1], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// Rotation by `angle` radians (positive turns x towards y, clockwise on screen) and uniform
+    /// `scale` about `center`, which stays fixed.
+    ///
+    /// ```
+    /// use purevision_core::{Homography, Point2f};
+    ///
+    /// let c = Point2f::new(50.0, 40.0);
+    /// let quarter = Homography::rotation(c, std::f64::consts::FRAC_PI_2, 1.0);
+    /// let p = quarter.apply(Point2f::new(60.0, 40.0)).unwrap();
+    /// assert!((p.x - 50.0).abs() < 1e-4 && (p.y - 50.0).abs() < 1e-4);
+    /// ```
+    pub fn rotation(center: Point2f, angle: f64, scale: f64) -> Self {
+        let (s, c) = angle.sin_cos();
+        let (a, b) = (scale * c, scale * s);
+        let (cx, cy) = (f64::from(center.x), f64::from(center.y));
+        Self::from_affine([[a, -b, cx - a * cx + b * cy], [b, a, cy - b * cx - a * cy]])
+    }
+
     /// Maps `p`. Returns `None` for points on the line at infinity (`w ~ 0`).
     #[inline]
     pub fn apply(&self, p: Point2f) -> Option<Point2f> {

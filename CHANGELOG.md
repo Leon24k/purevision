@@ -2,6 +2,19 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-14
+
+### Added
+- `draw` module: `draw_line`, `draw_rect`, `draw_circle`, `draw_marker`, `draw_pixel` and
+  `draw_text` (built-in 3x5 bitmap font) for any 8-bit image. Everything clips, and non-finite or
+  huge coordinates are safe.
+- `hough_lines`: standard Hough transform, same `(rho, theta)` convention as OpenCV. On the
+  benchmark scene it returns the same lines as `cv2.HoughLines`
+  at the same speed.
+- `warp_affine` / `warp_affine_into`, `Homography::from_affine` and `Homography::rotation`.
+- Guide section on lines and overlays; `track_objects` labels each box with its track id.
+- `camera_check` example: runs every pipeline on live webcam frames without a window.
+
 ## [1.1.0] - 2026-12-14
 
 Performance release: on the benchmark machine every compared operator is now within 1.1x of OpenCV 5

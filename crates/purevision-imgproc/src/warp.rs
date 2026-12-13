@@ -172,3 +172,49 @@ where
     warp_perspective_into(src, &mut dst, width, height, h, interpolation)?;
     Ok(dst)
 }
+
+/// Warps `src` by the 2x3 affine matrix `m` (mapping source to destination coordinates) into a
+/// `width` x `height` destination. Build `m` with [`Homography::rotation`] or by hand; see
+/// [`warp_perspective_into`] for border behavior.
+///
+/// ```
+/// use purevision_core::{Gray8, Image};
+/// use purevision_imgproc::{Interpolation, warp_affine};
+///
+/// let mut src = Image::<Gray8>::new(8, 8)?;
+/// src.row_mut(2)[3] = 200;
+/// let shift = [[1.0, 0.0, 2.0], [0.0, 1.0, 1.0]];
+/// let dst = warp_affine(src.as_view(), 8, 8, &shift, Interpolation::Nearest)?;
+/// assert_eq!(dst.row(3)[5], 200);
+/// # Ok::<(), purevision_core::VisionError>(())
+/// ```
+pub fn warp_affine_into<P>(
+    src: ImageView<'_, P>,
+    dst: &mut Image<P>,
+    width: usize,
+    height: usize,
+    m: &[[f64; 3]; 2],
+    interpolation: Interpolation,
+) -> Result<()>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let h = Homography::from_affine(*m);
+    warp_perspective_into(src, dst, width, height, &h, interpolation)
+}
+
+/// Allocates and warps `src`. See [`warp_affine_into`].
+pub fn warp_affine<P>(
+    src: ImageView<'_, P>,
+    width: usize,
+    height: usize,
+    m: &[[f64; 3]; 2],
+    interpolation: Interpolation,
+) -> Result<Image<P>>
+where
+    P: Pixel<Subpixel = u8>,
+{
+    let mut dst = Image::<P>::new(width, height)?;
+    warp_affine_into(src, &mut dst, width, height, m, interpolation)?;
+    Ok(dst)
+}

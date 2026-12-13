@@ -267,7 +267,37 @@
 //! On macOS the first `open` triggers the system permission prompt
 //! ([`ensure_permission`](crate::io) is called for you). See the `live_webcam` example.
 //!
-//! ## 8. Performance checklist
+//! ## 8. Lines and overlays
+//!
+//! `hough_lines` finds straight lines in an edge map, and the `draw_*` functions annotate any
+//! 8-bit image (they clip, so coordinates may fall outside it):
+//!
+//! ```
+//! use purevision::prelude::*;
+//!
+//! let mut gray = Image::<Gray8>::new(160, 120)?;
+//! for y in 60..120 {
+//!     gray.row_mut(y).fill(200); // a horizontal step edge at y = 60
+//! }
+//! let edges = canny(gray.as_view(), 50.0, 150.0)?;
+//! let lines = hough_lines(edges.as_view(), 1.0, std::f32::consts::PI / 180.0, 100)?;
+//! let line = lines[0]; // strongest first: x * cos(theta) + y * sin(theta) = rho
+//! assert!((line.theta - std::f32::consts::FRAC_PI_2).abs() < 0.02);
+//!
+//! // Annotate a color copy.
+//! let rgb: Vec<u8> = gray.as_raw_slice().iter().flat_map(|&g| [g; 3]).collect();
+//! let mut out = Image::<Rgb8>::from_vec(160, 120, rgb)?;
+//! let y = line.rho; // for a horizontal line, rho is its y
+//! draw_line(&mut out, Point2f::new(0.0, y), Point2f::new(159.0, y), &[255, 0, 0], 2);
+//! draw_rect(&mut out, Point2f::new(10.0, 10.0), Point2f::new(60.0, 40.0), &[0, 255, 0], 1);
+//! draw_text(&mut out, 12, 44, "ROI 1", &[0, 255, 0], 1);
+//! # Ok::<(), VisionError>(())
+//! ```
+//!
+//! `warp_affine` with `Homography::rotation` rotates and scales about a point; `draw_circle` and
+//! `draw_marker` cover keypoints.
+//!
+//! ## 9. Performance checklist
 //!
 //! - Build with `--release`. AVX2 / AVX-512 code paths are chosen at run time (`simd` feature, on by
 //!   default), so no `RUSTFLAGS` are needed.

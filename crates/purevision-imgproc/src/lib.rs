@@ -9,7 +9,9 @@ pub mod canny;
 pub mod color;
 pub mod contours;
 pub mod corners;
+pub mod draw;
 pub mod filter;
+pub mod hough;
 pub mod morphology;
 pub mod pyramid;
 pub mod resize;
@@ -25,10 +27,12 @@ pub use color::{
 };
 pub use contours::{Contour, find_contours};
 pub use corners::{corner_min_eigen_val, corner_min_eigen_val_into};
+pub use draw::{draw_circle, draw_line, draw_marker, draw_pixel, draw_rect, draw_text};
 pub use filter::{
     box_blur, box_blur_into, gaussian_blur, gaussian_blur_into, gaussian_kernel_1d,
     sobel_gradients, sobel_gradients_into,
 };
+pub use hough::{HoughLine, hough_lines};
 pub use morphology::{MorphOp, dilate, erode, morphology, morphology_into};
 pub use pyramid::{build_gaussian_pyramid, build_gaussian_pyramid_into, pyr_down, pyr_down_into};
 pub use resize::{Interpolation, resize, resize_into};
@@ -36,7 +40,7 @@ pub use threshold::{
     ThresholdMode, otsu_threshold, otsu_threshold_into, otsu_threshold_value, threshold,
     threshold_into,
 };
-pub use warp::{warp_perspective, warp_perspective_into};
+pub use warp::{warp_affine, warp_affine_into, warp_perspective, warp_perspective_into};
 
 #[cfg(test)]
 mod tests {
@@ -392,5 +396,88 @@ mod tests {
                 assert_eq!(ys.max(), Some(bb.bottom() - 1), "case {case}");
             }
         }
+    }
+
+    #[test]
+    fn hough_finds_a_drawn_diagonal_and_rejects_bad_steps() {
+        use purevision_core::Point2f;
+        let mut edges = Image::<Gray8>::new(120, 120).unwrap();
+        // y = x: normal at 135 degrees, through the origin.
+        draw_line(
+            &mut edges,
+            Point2f::new(10.0, 10.0),
+            Point2f::new(110.0, 110.0),
+            &[255],
+            1,
+        );
+        let step = std::f32::consts::PI / 180.0;
+        let lines = hough_lines(edges.as_view(), 1.0, step, 50).unwrap();
+        let best = lines[0];
+        assert!(best.rho.abs() <= 1.5, "{best:?}");
+        assert!(
+            (best.theta - 3.0 * std::f32::consts::FRAC_PI_4).abs() < 0.03,
+            "{best:?}"
+        );
+        assert!(best.votes >= 95);
+
+        assert!(hough_lines(edges.as_view(), 0.0, step, 1).is_err());
+        assert!(hough_lines(edges.as_view(), 1.0, f32::NAN, 1).is_err());
+        assert!(hough_lines(edges.as_view(), 1e-9, 1e-9, 1).is_err()); // accumulator too large
+        let blank = Image::<Gray8>::new(1, 1).unwrap();
+        assert_eq!(hough_lines(blank.as_view(), 1.0, step, 0).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn drawing_clips_and_survives_hostile_coordinates() {
+        use purevision_core::{Point2f, Rgb8};
+        let mut img = Image::<Rgb8>::new(16, 12).unwrap();
+        let red = [255, 0, 0];
+        let p = Point2f::new;
+        draw_line(&mut img, p(-1e9, -1e9), p(1e9, 1e9), &red, 1); // passes through the image
+        assert_eq!(img.as_view().pixel(5, 5), &red);
+        for bad in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1e30] {
+            draw_line(&mut img, p(bad, 0.0), p(3.0, bad), &red, 3);
+            draw_rect(&mut img, p(bad, bad), p(4.0, 4.0), &red, 0);
+            draw_circle(&mut img, p(bad, 2.0), 5.0, &red, 2);
+            draw_circle(&mut img, p(2.0, 2.0), bad, &red, 2);
+            draw_marker(&mut img, p(bad, bad), 3.0, &red, 1);
+        }
+        draw_pixel(&mut img, -1, 0, &red);
+        draw_pixel(&mut img, 16, 0, &red);
+        draw_text(&mut img, -500, -500, "far away", &red, 4);
+        draw_text(
+            &mut img,
+            i64::MAX / 2,
+            i64::MIN / 2,
+            "x",
+            &red,
+            usize::MAX / 8,
+        );
+
+        // Text: width is 4 font pixels per character, and unknown characters still draw something.
+        let mut canvas = Image::<Gray8>::new(64, 16).unwrap();
+        assert_eq!(draw_text(&mut canvas, 1, 1, "AB 1", &[255], 2), 32);
+        assert!(canvas.as_raw_slice().contains(&255));
+        let mut tiny = Image::<Gray8>::new(1, 1).unwrap();
+        draw_circle(&mut tiny, p(0.0, 0.0), 0.0, &[9], 1);
+        assert_eq!(tiny.row(0)[0], 9);
+    }
+
+    #[test]
+    fn affine_rotation_matches_the_perspective_warp() {
+        use purevision_core::{Homography, Point2f};
+        let mut src = Image::<Gray8>::new(48, 40).unwrap();
+        for y in 0..40 {
+            for (x, v) in src.row_mut(y).iter_mut().enumerate() {
+                *v = (x * 3 + y * 2) as u8;
+            }
+        }
+        let h = Homography::rotation(Point2f::new(24.0, 20.0), 0.3, 1.1);
+        let m = [h.m[0], h.m[1]];
+        let a = warp_affine(src.as_view(), 48, 40, &m, Interpolation::Bilinear).unwrap();
+        let b = warp_perspective(src.as_view(), 48, 40, &h, Interpolation::Bilinear).unwrap();
+        assert_eq!(a.as_raw_slice(), b.as_raw_slice());
+        // The center stays put under a rotation about it.
+        assert!(a.row(20)[24].abs_diff(src.row(20)[24]) <= 2);
     }
 }

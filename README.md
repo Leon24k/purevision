@@ -49,7 +49,8 @@
 | **Images** | `Image<P>`, zero-copy `ImageView` / ROI, `Frame`, `BufferPool`, `image` crate interop |
 | **Color** | RGB/BGR/RGBA/BGRA → gray, YUYV / NV12 → RGB or gray |
 | **Filtering** | Gaussian blur, Sobel, Canny, threshold / Otsu, morphology, pyramids |
-| **Geometry** | Resize, perspective warp, contours with bounding boxes |
+| **Geometry** | Resize, perspective and affine warp, contours with bounding boxes, Hough lines |
+| **Drawing** | Lines, rectangles, circles, markers, built-in bitmap text (all clipped) |
 | **Features** | FAST-9, Shi-Tomasi, min-eigenvalue corner map, multi-scale ORB, Hamming matching, RANSAC homography |
 | **Motion** | Pyramidal Lucas-Kanade, background subtraction, SORT multi-object tracker |
 | **I/O** | Y4M and Motion-JPEG AVI files, webcams (`camera` feature), latest-frame capture thread |
@@ -153,6 +154,7 @@ dev-dependency only, the library stays headless). Frames arrive in the camera's 
 used without conversion, MJPEG is decoded by the pure-Rust `zune-jpeg`.
 
 Hardware smoke test: `cargo test -p purevision-io --features camera -- --ignored --nocapture`.
+Headless check of every pipeline on live frames: `cargo run --release -p purevision --example camera_check --features camera`.
 
 ## Performance vs OpenCV
 
@@ -162,29 +164,36 @@ both libraries, in milliseconds. Ratio = purevision / OpenCV (below 1.0 means pu
 
 | Operator (640x480) | purevision | OpenCV | ratio |
 |---|---:|---:|---:|
-| rgb_to_gray | 0.020 | 0.034 | 0.6x |
-| gaussian_blur_s1.4 | 0.083 | 0.062 | 1.3x |
-| sobel_xy_f32 | 0.562 | 0.532 | 1.1x |
-| canny_50_150 | 0.619 | 0.620 | 1.0x |
-| otsu_threshold | 0.223 | 0.194 | 1.1x |
-| morph_open_5x5 | 0.077 | 0.078 | 1.0x |
-| resize_bilinear_320x240 | 0.008 | 0.012 | 0.7x |
-| pyr_down | 0.016 | 0.019 | 0.8x |
-| warp_perspective_bilinear | 0.198 | 0.118 | 1.7x |
-| find_contours_external | 0.214 | 0.229 | 0.9x |
-| fast9_t20_nms | 0.154 | 0.183 | 0.8x |
-| good_features_40 | 1.007 | 3.214 | 0.3x |
-| orb_500 | 2.405 | 3.349 | 0.7x |
-| match_hamming_crosscheck | 0.814 | 1.209 | 0.7x |
-| find_homography_ransac_200 | 0.043 | 0.471 | 0.1x |
-| lk_40pts_3levels | 0.268 | 0.602 | 0.4x |
-| background_subtraction | 0.169 | 1.383 | 0.1x |
+| rgb_to_gray | 0.024 | 0.034 | 0.7x |
+| gaussian_blur_s1.4 | 0.086 | 0.063 | 1.4x |
+| sobel_xy_f32 | 0.489 | 0.521 | 0.9x |
+| canny_50_150 | 0.636 | 0.621 | 1.0x |
+| otsu_threshold | 0.228 | 0.194 | 1.2x |
+| morph_open_5x5 | 0.079 | 0.077 | 1.0x |
+| resize_bilinear_320x240 | 0.008 | 0.013 | 0.6x |
+| pyr_down | 0.018 | 0.020 | 0.9x |
+| warp_perspective_bilinear | 0.196 | 0.117 | 1.7x |
+| hough_lines_t80 | 2.190 | 2.331 | 0.9x |
+| find_contours_external | 0.247 | 0.214 | 1.2x |
+| fast9_t20_nms | 0.164 | 0.179 | 0.9x |
+| good_features_40 | 1.200 | 3.140 | 0.4x |
+| orb_500 | 2.478 | 3.306 | 0.7x |
+| match_hamming_crosscheck | 0.805 | 1.223 | 0.7x |
+| find_homography_ransac_200 | 0.041 | 0.470 | 0.1x |
+| lk_40pts_3levels | 0.286 | 0.588 | 0.5x |
+| background_subtraction | 0.166 | 1.380 | 0.1x |
 
 Accuracy on identical input: Canny edges agree with OpenCV (`L2gradient=True`) on 99.99% of pixels; the
 Gaussian blur differs from OpenCV's 11x11 kernel by 0.15 gray levels on average (max 2).
 Two rows are not like-for-like: `background_subtraction` compares our single-Gaussian model with OpenCV's
 MOG2 (a heavier mixture model), and OpenCV's `findHomography` adds Levenberg-Marquardt refinement.
 The resize row is an exact 2x downscale, which both libraries special-case.
+
+Checked against OpenCV on real photographs too (three 427x640 to 640x427 photos): `pyr_down` and
+morphological opening are bit-identical, Canny agrees on 99.98% of pixels or more, `hough_lines` returns
+the same lines in the same order, Shi-Tomasi picks the same 100 corners within 2 px, and ORB + RANSAC
+recovers a known perspective warp to about 1 px. FAST finds a similar number of corners but only about
+three quarters coincide, because the non-maximum suppression score is defined differently.
 
 Reproduce:
 

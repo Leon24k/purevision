@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -20,11 +20,11 @@ keywords = ["computer-vision", "image-processing", "camera", "optical-flow", "pu
 categories = ["computer-vision", "multimedia::images", "multimedia::video"]
 
 [workspace.dependencies]
-purevision-core = { path = "crates/purevision-core", version = "1.1.0", default-features = false }
-purevision-imgproc = { path = "crates/purevision-imgproc", version = "1.1.0", default-features = false }
-purevision-features = { path = "crates/purevision-features", version = "1.1.0", default-features = false }
-purevision-video = { path = "crates/purevision-video", version = "1.1.0", default-features = false }
-purevision-io = { path = "crates/purevision-io", version = "1.1.0", default-features = false }
+purevision-core = { path = "crates/purevision-core", version = "1.2.0", default-features = false }
+purevision-imgproc = { path = "crates/purevision-imgproc", version = "1.2.0", default-features = false }
+purevision-features = { path = "crates/purevision-features", version = "1.2.0", default-features = false }
+purevision-video = { path = "crates/purevision-video", version = "1.2.0", default-features = false }
+purevision-io = { path = "crates/purevision-io", version = "1.2.0", default-features = false }
 
 thiserror = "2.0"
 rayon = "1.12"

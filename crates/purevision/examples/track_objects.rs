@@ -65,22 +65,6 @@ impl Scene {
     }
 }
 
-fn draw_box(rgb: &mut [u8], b: BBox, color: [u8; 3]) {
-    let x0 = b.x.max(0.0) as usize;
-    let y0 = b.y.max(0.0) as usize;
-    let x1 = ((b.x + b.width) as usize).min(W - 1);
-    let y1 = ((b.y + b.height) as usize).min(H - 1);
-    let mut put = |x: usize, y: usize| rgb[(y * W + x) * 3..][..3].copy_from_slice(&color);
-    for x in x0..=x1 {
-        put(x, y0);
-        put(x, y1);
-    }
-    for y in y0..=y1 {
-        put(x0, y);
-        put(x1, y);
-    }
-}
-
 fn main() -> Result<()> {
     let output = std::env::args().nth(1);
     let mut video = output
@@ -126,7 +110,8 @@ fn main() -> Result<()> {
         }
 
         if let Some(video) = video.as_mut() {
-            let mut rgb: Vec<u8> = frame.as_raw_slice().iter().flat_map(|&g| [g; 3]).collect();
+            let gray_as_rgb = frame.as_raw_slice().iter().flat_map(|&g| [g; 3]).collect();
+            let mut rgb = Image::<Rgb8>::from_vec(W, H, gray_as_rgb)?;
             for tr in &tracks {
                 const PALETTE: [[u8; 3]; 6] = [
                     [230, 60, 60],
@@ -136,18 +121,17 @@ fn main() -> Result<()> {
                     [200, 80, 220],
                     [40, 210, 210],
                 ];
-                let color = PALETTE[(tr.id as usize - 1) % PALETTE.len()];
-                for pad in [3.0, 4.0] {
-                    let b = tr.bbox;
-                    let outer = BBox::new(
-                        b.x - pad,
-                        b.y - pad,
-                        b.width + 2.0 * pad,
-                        b.height + 2.0 * pad,
-                    );
-                    draw_box(&mut rgb, outer, color);
-                }
+                let color = &PALETTE[(tr.id as usize - 1) % PALETTE.len()];
+                let b = tr.bbox;
+                let (tl, br) = (
+                    Point2f::new(b.x - 4.0, b.y - 4.0),
+                    Point2f::new(b.x + b.width + 4.0, b.y + b.height + 4.0),
+                );
+                draw_rect(&mut rgb, tl, br, color, 2);
+                let label = format!("ID {}", tr.id);
+                draw_text(&mut rgb, tl.x as i64, tl.y as i64 - 14, &label, color, 2);
             }
+            let rgb = rgb.into_vec();
             video.write_frame(&Frame::new(
                 rgb,
                 W,

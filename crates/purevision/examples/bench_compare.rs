@@ -177,6 +177,17 @@ fn main() -> Result<()> {
         }),
     );
     row(
+        "hough_lines_t80",
+        median_ms(|| {
+            drop(black_box(hough_lines(
+                edges.as_view(),
+                1.0,
+                std::f32::consts::PI / 180.0,
+                80,
+            )));
+        }),
+    );
+    row(
         "find_contours_external",
         median_ms(|| drop(black_box(find_contours(mask.as_view())))),
     );
