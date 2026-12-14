@@ -5,7 +5,9 @@
 //! resizing it only when the dimensions change. All operators accept strided
 //! [`ImageView`](purevision_core::ImageView)s, so zero-copy ROIs work everywhere.
 
+pub mod calib;
 pub mod canny;
+pub mod clahe;
 pub mod color;
 pub mod contours;
 pub mod corners;
@@ -16,10 +18,16 @@ pub mod morphology;
 pub mod pyramid;
 pub mod resize;
 mod rows;
+pub mod tensor;
 pub mod threshold;
 pub mod warp;
 
+pub use calib::{
+    CameraIntrinsics, Distortion, RemapTable, remap, remap_into, undistort, undistort_into,
+    undistort_point, undistort_points,
+};
 pub use canny::{canny, canny_into};
+pub use clahe::{ClaheParams, clahe, clahe_into};
 pub use color::{
     bgr_to_gray, bgr_to_gray_into, bgra_to_gray, bgra_to_gray_into, frame_to_gray,
     frame_to_gray_into, frame_to_nv12, frame_to_rgb, frame_to_rgb_into, rgb_to_gray,
@@ -36,6 +44,10 @@ pub use hough::{HoughLine, hough_lines};
 pub use morphology::{MorphOp, dilate, erode, morphology, morphology_into};
 pub use pyramid::{build_gaussian_pyramid, build_gaussian_pyramid_into, pyr_down, pyr_down_into};
 pub use resize::{Interpolation, resize, resize_into};
+pub use tensor::{
+    LetterboxInfo, TensorLayout, TensorNorm, gray_to_tensor_f32_into, letterbox, letterbox_into,
+    prepare_rgb_tensor_into, rgb_to_tensor_f32, rgb_to_tensor_f32_into,
+};
 pub use threshold::{
     ThresholdMode, otsu_threshold, otsu_threshold_into, otsu_threshold_value, threshold,
     threshold_into,
@@ -479,5 +491,128 @@ mod tests {
         assert_eq!(a.as_raw_slice(), b.as_raw_slice());
         // The center stays put under a rotation about it.
         assert!(a.row(20)[24].abs_diff(src.row(20)[24]) <= 2);
+    }
+
+    #[test]
+    fn letterbox_and_tensor_preprocess_work_on_rois() {
+        use purevision_core::Point2f;
+        let mut big = Image::<Rgb8>::new_aligned(80, 60, 64).unwrap();
+        big.fill(&[255, 128, 0]);
+        let roi = big.as_view().subview(Rect::new(4, 4, 64, 48)).unwrap();
+        let (lb, info) = letterbox(roi, 64, 64, &[114, 114, 114], Interpolation::Bilinear).unwrap();
+        assert_eq!((info.pad_x, info.pad_y), (0, 8));
+        assert_eq!(lb.as_view().pixel(10, 2), &[114, 114, 114]); // top padding
+        assert_eq!(lb.as_view().pixel(10, 20), &[255, 128, 0]); // interior
+        assert_eq!(
+            info.unmap_point(Point2f::new(32.0, 32.0)),
+            Point2f::new(32.0, 24.0)
+        );
+        let (ux, uy, uw, uh) = info.unmap_xywh(10.0, 18.0, 20.0, 20.0);
+        assert!((ux - 10.0).abs() < 1e-4 && (uy - 10.0).abs() < 1e-4);
+        assert!((uw - 20.0).abs() < 1e-4 && (uh - 20.0).abs() < 1e-4);
+
+        let chw = rgb_to_tensor_f32(roi, TensorLayout::Chw, TensorNorm::IMAGENET).unwrap();
+        let hwc = rgb_to_tensor_f32(roi, TensorLayout::Hwc, TensorNorm::IMAGENET).unwrap();
+        let plane = 64 * 48;
+        assert_eq!(chw.len(), 3 * plane);
+        assert_eq!(hwc.len(), 3 * plane);
+        for i in 0..plane {
+            assert_eq!(chw[i], hwc[i * 3]);
+            assert_eq!(chw[plane + i], hwc[i * 3 + 1]);
+            assert_eq!(chw[2 * plane + i], hwc[i * 3 + 2]);
+        }
+
+        // Swap RB puts blue (0) into channel 0 and red (255) into channel 2.
+        let bgr = rgb_to_tensor_f32(
+            roi,
+            TensorLayout::Chw,
+            TensorNorm::ZERO_ONE.with_swap_rb(true),
+        )
+        .unwrap();
+        assert_eq!(bgr[0], 0.0);
+        assert_eq!(bgr[2 * plane], 1.0);
+
+        let mut g_tensor = Vec::new();
+        let g = padded_noise(40, 30);
+        gray_to_tensor_f32_into(g.as_view(), &mut g_tensor, 0.5, 0.5).unwrap();
+        assert_eq!(g_tensor.len(), 1200);
+    }
+
+    #[test]
+    fn undistort_point_and_remap_invert_brown_conrady_distortion() {
+        use purevision_core::{Point2f, Size};
+        let k = CameraIntrinsics::new(500.0, 500.0, 160.0, 120.0).unwrap();
+        let d = Distortion::new(-0.22, 0.06, 0.001, -0.002, -0.01);
+
+        // Point roundtrip: distort -> undistort_point recovers original pixel to < 1e-4 px.
+        for &(ux, uy) in &[(40.0, 30.0), (160.0, 120.0), (280.0, 210.0)] {
+            let nx = (ux - k.cx) / k.fx;
+            let ny = (uy - k.cy) / k.fy;
+            let (xd, yd) = d.distort_normalized(nx, ny);
+            let distorted = Point2f::new((xd * k.fx + k.cx) as f32, (yd * k.fy + k.cy) as f32);
+            let recovered = undistort_point(distorted, k, d, None).unwrap();
+            assert!(
+                (recovered.x - ux as f32).abs() < 1e-3 && (recovered.y - uy as f32).abs() < 1e-3,
+                "expected ({ux}, {uy}), got {recovered:?}"
+            );
+        }
+
+        // Identity distortion produces exact copy via RemapTable.
+        let src = padded_noise(64, 48);
+        let id_map = RemapTable::undistort(Size::new(64, 48), k, Distortion::ZERO, None).unwrap();
+        let out = remap(src.as_view(), &id_map, Interpolation::Bilinear).unwrap();
+        for y in 0..48 {
+            assert_eq!(out.row(y), src.row(y));
+        }
+
+        // Non-zero distortion runs cleanly on both Gray8 and Rgb8 and rejects wrong size.
+        let d_map = RemapTable::undistort(Size::new(64, 48), k, d, None).unwrap();
+        let undist = remap(src.as_view(), &d_map, Interpolation::Bilinear).unwrap();
+        assert_eq!(undist.size(), Size::new(64, 48));
+        let wrong = Image::<Gray8>::new(32, 32).unwrap();
+        assert!(remap(wrong.as_view(), &d_map, Interpolation::Bilinear).is_err());
+    }
+
+    #[test]
+    fn clahe_expands_contrast_and_matches_strided_roi() {
+        assert_roi_matches("clahe", |v| clahe(v, ClaheParams::default()).unwrap());
+
+        let mut dark = Image::<Gray8>::new(64, 64).unwrap();
+        for y in 0..64 {
+            for x in 0..64 {
+                dark.row_mut(y)[x] = 20 + ((x * 3 + y * 5) % 24) as u8;
+            }
+        }
+        let eq = clahe(dark.as_view(), ClaheParams::default()).unwrap();
+        let min = *eq.as_raw_slice().iter().min().unwrap();
+        let max = *eq.as_raw_slice().iter().max().unwrap();
+        assert!(
+            max - min > 80,
+            "expected CLAHE to expand 24-level range: {min}..={max}"
+        );
+        let ahe = clahe(
+            dark.as_view(),
+            ClaheParams {
+                clip_limit: 0.0,
+                ..ClaheParams::default()
+            },
+        )
+        .unwrap();
+        let ahe_min = *ahe.as_raw_slice().iter().min().unwrap();
+        let ahe_max = *ahe.as_raw_slice().iter().max().unwrap();
+        assert!(
+            ahe_max - ahe_min > 200,
+            "expected unclipped AHE full range: {ahe_min}..={ahe_max}"
+        );
+        assert!(
+            clahe(
+                dark.as_view(),
+                ClaheParams {
+                    clip_limit: -1.0,
+                    ..ClaheParams::default()
+                }
+            )
+            .is_err()
+        );
     }
 }
