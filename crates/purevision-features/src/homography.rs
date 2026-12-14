@@ -1,4 +1,4 @@
-//! Robust homography estimation: normalized DLT + RANSAC + least-squares refit on inliers.
+//! Robust homography estimation: normalized DLT + RANSAC + Levenberg-Marquardt nonlinear refinement.
 
 use purevision_core::{Homography, Point2f, Result, VisionError};
 
@@ -110,7 +110,8 @@ pub fn find_homography(
     let Some((mut h, _)) = best else {
         return Ok(None);
     };
-    // Refit on all inliers (twice: the refined model can admit a few more inliers).
+    // Refit on all inliers (twice: the refined model can admit a few more inliers), then finish
+    // with Levenberg-Marquardt minimization of true geometric reprojection error (like OpenCV).
     for _ in 0..2 {
         let inl = inlier_mask(&h, src, dst, thresh_sq);
         let (s, d): (Vec<_>, Vec<_>) = (0..n).filter(|&i| inl[i]).map(|i| (src[i], dst[i])).unzip();
@@ -120,6 +121,13 @@ pub fn find_homography(
         match fit_dlt(&s, &d) {
             Some(refined) => h = refined,
             None => break,
+        }
+    }
+    {
+        let inl = inlier_mask(&h, src, dst, thresh_sq);
+        let (s, d): (Vec<_>, Vec<_>) = (0..n).filter(|&i| inl[i]).map(|i| (src[i], dst[i])).unzip();
+        if s.len() >= 4 {
+            h = refine_homography_lm(&h, &s, &d, 10);
         }
     }
 
@@ -232,6 +240,164 @@ fn fit_dlt(src: &[Point2f], dst: &[Point2f]) -> Option<Homography> {
     let h = solve_8(ata, atb)?;
     let hn = Homography::from_rows([[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1.0]]);
     Some(td.inverse()?.compose(&hn).compose(&ts))
+}
+
+/// Refines an initial [`Homography`] by minimizing the true geometric reprojection error
+/// `sum ||pi(H * src[i]) - dst[i]||^2` via damped Levenberg-Marquardt in Hartley-normalized
+/// coordinates.
+///
+/// Called automatically by [`find_homography`], and also exposed for refining manual estimates.
+#[allow(clippy::too_many_lines)]
+pub fn refine_homography_lm(
+    initial: &Homography,
+    src: &[Point2f],
+    dst: &[Point2f],
+    max_iters: usize,
+) -> Homography {
+    if src.len() != dst.len() || src.len() < 4 || max_iters == 0 {
+        return initial.normalized();
+    }
+    let (ts, td) = (normalizer(src), normalizer(dst));
+    let (Some(ts_inv), Some(td_inv)) = (ts.inverse(), td.inverse()) else {
+        return initial.normalized();
+    };
+    let hn = td.compose(initial).compose(&ts_inv).normalized();
+    if !hn.m[2][2].is_finite() || hn.m[2][2].abs() < 1e-12 {
+        return initial.normalized();
+    }
+
+    let mut pairs = Vec::with_capacity(src.len());
+    for (&s, &d) in src.iter().zip(dst) {
+        if let (Some(sn), Some(dn)) = (ts.apply(s), td.apply(d)) {
+            pairs.push((
+                f64::from(sn.x),
+                f64::from(sn.y),
+                f64::from(dn.x),
+                f64::from(dn.y),
+            ));
+        }
+    }
+    if pairs.len() < 4 {
+        return initial.normalized();
+    }
+
+    let mut p = [
+        hn.m[0][0], hn.m[0][1], hn.m[0][2], hn.m[1][0], hn.m[1][1], hn.m[1][2], hn.m[2][0],
+        hn.m[2][1],
+    ];
+
+    let eval_cost = |p: &[f64; 8]| -> f64 {
+        let mut sum = 0.0;
+        for &(x, y, u, v) in &pairs {
+            let w = p[6] * x + p[7] * y + 1.0;
+            if w.abs() < 1e-12 {
+                return f64::INFINITY;
+            }
+            let du = (p[0] * x + p[1] * y + p[2]) / w - u;
+            let dv = (p[3] * x + p[4] * y + p[5]) / w - v;
+            sum += du * du + dv * dv;
+        }
+        sum
+    };
+
+    let mut cost = eval_cost(&p);
+    if !cost.is_finite() {
+        return initial.normalized();
+    }
+
+    let mut lambda = 1e-3_f64;
+    for _ in 0..max_iters {
+        let mut jtj = [[0.0_f64; 8]; 8];
+        let mut jtr = [0.0_f64; 8];
+
+        for &(x, y, u, v) in &pairs {
+            let w = p[6] * x + p[7] * y + 1.0;
+            if w.abs() < 1e-12 {
+                continue;
+            }
+            let inv_w = 1.0 / w;
+            let u_hat = (p[0] * x + p[1] * y + p[2]) * inv_w;
+            let v_hat = (p[3] * x + p[4] * y + p[5]) * inv_w;
+            let ru = u_hat - u;
+            let rv = v_hat - v;
+
+            let ju = [
+                x * inv_w,
+                y * inv_w,
+                inv_w,
+                0.0,
+                0.0,
+                0.0,
+                -u_hat * x * inv_w,
+                -u_hat * y * inv_w,
+            ];
+            let jv = [
+                0.0,
+                0.0,
+                0.0,
+                x * inv_w,
+                y * inv_w,
+                inv_w,
+                -v_hat * x * inv_w,
+                -v_hat * y * inv_w,
+            ];
+
+            for i in 0..8 {
+                jtr[i] -= ju[i] * ru + jv[i] * rv;
+                for j in i..8 {
+                    jtj[i][j] += ju[i] * ju[j] + jv[i] * jv[j];
+                }
+            }
+        }
+        for i in 0..8 {
+            for j in 0..i {
+                jtj[i][j] = jtj[j][i];
+            }
+        }
+
+        let mut accepted = false;
+        for _ in 0..6 {
+            let mut a = jtj;
+            for (i, row) in a.iter_mut().enumerate() {
+                row[i] += lambda * row[i].abs().max(1e-6);
+            }
+            if let Some(dp) = solve_8(a, jtr) {
+                let mut cand = p;
+                let mut step_sq = 0.0;
+                for i in 0..8 {
+                    cand[i] += dp[i];
+                    step_sq += dp[i] * dp[i];
+                }
+                let cand_cost = eval_cost(&cand);
+                if cand_cost < cost {
+                    let rel = (cost - cand_cost) / cost.max(1e-12);
+                    p = cand;
+                    cost = cand_cost;
+                    lambda = (lambda * 0.3).max(1e-12);
+                    accepted = true;
+                    if step_sq < 1e-16 || rel < 1e-11 {
+                        let out = Homography::from_rows([
+                            [p[0], p[1], p[2]],
+                            [p[3], p[4], p[5]],
+                            [p[6], p[7], 1.0],
+                        ]);
+                        return td_inv.compose(&out).compose(&ts).normalized();
+                    }
+                    break;
+                }
+            }
+            lambda *= 10.0;
+            if lambda > 1e12 {
+                break;
+            }
+        }
+        if !accepted {
+            break;
+        }
+    }
+
+    let out = Homography::from_rows([[p[0], p[1], p[2]], [p[3], p[4], p[5]], [p[6], p[7], 1.0]]);
+    td_inv.compose(&out).compose(&ts).normalized()
 }
 
 /// Gaussian elimination with partial pivoting; `None` if the system is (near) singular.

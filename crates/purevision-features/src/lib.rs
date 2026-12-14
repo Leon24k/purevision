@@ -2,6 +2,7 @@
 
 pub mod descriptor;
 pub mod fast;
+pub mod hog;
 pub mod homography;
 pub mod keypoint;
 pub mod orb;
@@ -12,7 +13,8 @@ pub use descriptor::{
     match_hamming, match_hamming_cross_check,
 };
 pub use fast::detect_fast;
-pub use homography::{HomographyEstimate, RansacParams, find_homography};
+pub use hog::{HogDescriptor, HogParams, extract_hog};
+pub use homography::{HomographyEstimate, RansacParams, find_homography, refine_homography_lm};
 pub use keypoint::KeyPoint;
 pub use orb::{OrbParams, detect_and_compute_orb};
 pub use shi_tomasi::{ShiTomasiParams, good_features_to_track};
@@ -254,5 +256,66 @@ mod tests {
             let (a, b) = (est.homography.apply(p).unwrap(), truth.apply(p).unwrap());
             assert!(a.distance(b) < 2.0, "{a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn lm_refinement_improves_perturbed_homography() {
+        let truth = Homography::from_rows([
+            [0.92, -0.18, 35.0],
+            [0.14, 1.04, -10.0],
+            [2.5e-4, -1.5e-4, 1.0],
+        ]);
+        let src: Vec<Point2f> = (0..40)
+            .map(|i| Point2f::new((i % 8) as f32 * 70.0 + 20.0, (i / 8) as f32 * 80.0 + 20.0))
+            .collect();
+        let dst: Vec<Point2f> = src.iter().map(|&p| truth.apply(p).unwrap()).collect();
+
+        // Perturb truth significantly so LM has real geometric error to eliminate.
+        let perturbed = Homography::from_rows([
+            [0.90, -0.16, 39.0],
+            [0.12, 1.01, -6.0],
+            [2.0e-4, -1.0e-4, 1.0],
+        ]);
+        let err = |h: &Homography| -> f64 {
+            src.iter()
+                .zip(&dst)
+                .map(|(&s, &d)| {
+                    let p = h.apply(s).unwrap();
+                    f64::from(p.distance_sq(d))
+                })
+                .sum()
+        };
+        let before = err(&perturbed);
+        let refined = refine_homography_lm(&perturbed, &src, &dst, 15);
+        let after = err(&refined);
+        assert!(
+            before > 100.0 && after < 1e-4,
+            "before={before}, after={after}"
+        );
+    }
+
+    #[test]
+    fn hog_descriptor_orientation_sensitivity_and_roi() {
+        let mut vert = Image::<Gray8>::new(64, 64).unwrap();
+        let mut horiz = Image::<Gray8>::new(64, 64).unwrap();
+        for y in 0..64 {
+            for x in 0..64 {
+                vert.row_mut(y)[x] = if (x / 8) % 2 == 0 { 30 } else { 220 };
+                horiz.row_mut(y)[x] = if (y / 8) % 2 == 0 { 30 } else { 220 };
+            }
+        }
+        let hv = extract_hog(vert.as_view(), HogParams::default()).unwrap();
+        let hh = extract_hog(horiz.as_view(), HogParams::default()).unwrap();
+        assert_eq!(hv.values.len(), 7 * 7 * 36);
+        assert!((hv.cosine_similarity(&hv).unwrap() - 1.0).abs() < 1e-5);
+        assert!(hv.cosine_similarity(&hh).unwrap() < 0.2);
+
+        // Strided ROI consistency
+        let mut big = Image::<Gray8>::new_aligned(90, 90, 64).unwrap();
+        for y in 0..64 {
+            big.row_mut(y + 10)[12..76].copy_from_slice(vert.row(y));
+        }
+        let roi = big.as_view().subview(Rect::new(12, 10, 64, 64)).unwrap();
+        assert_eq!(extract_hog(roi, HogParams::default()).unwrap(), hv);
     }
 }

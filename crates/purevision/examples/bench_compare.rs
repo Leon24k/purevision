@@ -121,6 +121,21 @@ fn main() -> Result<()> {
         .collect();
     let mut bg = BackgroundSubtractor::new(BackgroundParams::default())?;
     bg.apply(g1.as_view(), &mut out)?;
+    let aff_m = [[0.95, 0.1, 10.0], [-0.08, 0.97, 5.0]];
+    let cam_k = CameraIntrinsics::new(520.0, 520.0, 320.0, 240.0)?;
+    let cam_d = Distortion::new(-0.2, 0.05, 0.001, -0.001, 0.0);
+    let undist_map = RemapTable::undistort(Size::new(W, H), cam_k, cam_d, None)?;
+    let undist_out = remap(g1.as_view(), &undist_map, Interpolation::Bilinear)?;
+    let clahe_out = clahe(g1.as_view(), ClaheParams::default())?;
+    for (img, name) in [
+        (&undist_out, "pv_undistort.png"),
+        (&clahe_out, "pv_clahe.png"),
+    ] {
+        image::GrayImage::try_from(img.clone())?
+            .save(format!("{dir}/{name}"))
+            .map_err(|e| VisionError::Io(e.to_string()))?;
+    }
+    let mut tensor_buf = Vec::with_capacity(3 * W * H);
 
     let mut csv = String::from("op,ms\n");
     let mut row = |name: &str, ms: f64| {
@@ -174,6 +189,44 @@ fn main() -> Result<()> {
         median_ms(|| {
             warp_perspective_into(g1.as_view(), &mut out, W, H, &tilt, Interpolation::Bilinear)
                 .unwrap();
+        }),
+    );
+    row(
+        "warp_affine_bilinear",
+        median_ms(|| {
+            warp_affine_into(
+                g1.as_view(),
+                &mut out,
+                W,
+                H,
+                &aff_m,
+                Interpolation::Bilinear,
+            )
+            .unwrap();
+        }),
+    );
+    row(
+        "remap_undistort",
+        median_ms(|| {
+            remap_into(g1.as_view(), &mut out, &undist_map, Interpolation::Bilinear).unwrap();
+        }),
+    );
+    row(
+        "clahe_8x8",
+        median_ms(|| {
+            clahe_into(g1.as_view(), &mut out, ClaheParams::default()).unwrap();
+        }),
+    );
+    row(
+        "rgb_to_chw_tensor",
+        median_ms(|| {
+            rgb_to_tensor_f32_into(
+                rgb1.as_view(),
+                &mut tensor_buf,
+                TensorLayout::Chw,
+                TensorNorm::IMAGENET,
+            )
+            .unwrap();
         }),
     );
     row(

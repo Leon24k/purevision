@@ -65,7 +65,7 @@ where
 }
 
 /// Marks a destination pixel whose pre-image is outside the source.
-const OUTSIDE: u32 = u32::MAX;
+pub(crate) const OUTSIDE: u32 = u32::MAX;
 
 /// Source coordinates of every destination pixel of row `y` as Q11 fixed point (clamped to
 /// `>= 0`), or [`OUTSIDE`] in `xs`. Branch-free so it vectorizes.
@@ -109,7 +109,38 @@ fn project_row(
     }
 }
 
-fn sample_nearest<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
+/// Division-free affine row projection (`m[2] = [0, 0, 1]`), branch-free so it vectorizes.
+#[allow(clippy::needless_bitwise_bool)]
+fn project_affine_row(
+    xs: &mut [u32],
+    ys: &mut [u32],
+    ramp: &[f32],
+    m: &[[f32; 3]; 2],
+    y: f32,
+    sw: f32,
+    sh: f32,
+) {
+    const MAGIC: f32 = 8_388_608.0;
+    let fast = sw <= 4096.0 && sh <= 4096.0;
+    let (bx, by) = (m[0][1] * y + m[0][2], m[1][1] * y + m[1][2]);
+    let row = |to_q11: fn(f32) -> u32, xs: &mut [u32], ys: &mut [u32]| {
+        for ((qx, qy), &x) in xs.iter_mut().zip(ys.iter_mut()).zip(ramp) {
+            let sx = m[0][0] * x + bx;
+            let sy = m[1][0] * x + by;
+            let inside = (sx > -0.5) & (sy > -0.5) & (sx < sw - 0.5) & (sy < sh - 0.5);
+            let ix = to_q11(sx.max(0.0) * ONE_F);
+            *qx = if inside { ix } else { OUTSIDE };
+            *qy = to_q11(sy.max(0.0) * ONE_F);
+        }
+    };
+    if fast {
+        dispatch(|| row(|v| (v + MAGIC).to_bits() & 0x7F_FFFF, xs, ys));
+    } else {
+        dispatch(|| row(|v| (v + 0.5) as u32, xs, ys));
+    }
+}
+
+pub(crate) fn sample_nearest<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
 where
     P: Pixel<Subpixel = u8>,
 {
@@ -125,12 +156,60 @@ where
     }
 }
 
-fn sample_bilinear<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
+pub(crate) fn sample_bilinear<P>(drow: &mut [u8], src: ImageView<'_, P>, xs: &[u32], ys: &[u32])
 where
     P: Pixel<Subpixel = u8>,
 {
     let ch = P::CHANNELS;
     let (max_x, max_y) = (src.width() - 1, src.height() - 1);
+
+    // Specialized 1-channel fast path with scanline row caching (avoids per-pixel row slicing and
+    // redundant bounds checks when `y0` stays constant along tilted/undistorted scanlines).
+    if ch == 1 {
+        let mut cached_y0 = 0_usize;
+        let mut r0 = src.row(0);
+        let mut r1 = src.row(1.min(max_y));
+        for (out, (&qx, &qy)) in drow.iter_mut().zip(xs.iter().zip(ys)) {
+            if qx == OUTSIDE {
+                *out = 0;
+                continue;
+            }
+            let x0 = ((qx >> 11) as usize).min(max_x);
+            let y0 = ((qy >> 11) as usize).min(max_y);
+            if y0 != cached_y0 {
+                cached_y0 = y0;
+                r0 = src.row(y0);
+                r1 = src.row((y0 + 1).min(max_y));
+            }
+            let fx = (qx & (ONE - 1)) as i32;
+            let fy = (qy & (ONE - 1)) as i32;
+            let (p00, p10, p01, p11) = if x0 < max_x {
+                let s0 = &r0[x0..x0 + 2];
+                let s1 = &r1[x0..x0 + 2];
+                (
+                    i32::from(s0[0]),
+                    i32::from(s0[1]),
+                    i32::from(s1[0]),
+                    i32::from(s1[1]),
+                )
+            } else {
+                (
+                    i32::from(r0[x0]),
+                    i32::from(r0[x0]),
+                    i32::from(r1[x0]),
+                    i32::from(r1[x0]),
+                )
+            };
+            let top = (p00 << 11) + (p10 - p00) * fx;
+            let bot = (p01 << 11) + (p11 - p01) * fx;
+            *out = (((top << 11) + (bot - top) * fy + (1 << 21)) >> 22) as u8;
+        }
+        return;
+    }
+
+    let mut cached_y0 = 0_usize;
+    let mut r0 = src.row(0);
+    let mut r1 = src.row(1.min(max_y));
     let coords = xs.iter().zip(ys);
     for (out, (&qx, &qy)) in drow.chunks_exact_mut(ch).zip(coords) {
         if qx == OUTSIDE {
@@ -142,10 +221,13 @@ where
             ((qx >> 11) as usize).min(max_x),
             ((qy >> 11) as usize).min(max_y),
         );
-        let (fx, fy) = (qx & (ONE - 1), qy & (ONE - 1));
-        let (r0, r1) = (src.row(y0), src.row((y0 + 1).min(max_y)));
+        if y0 != cached_y0 {
+            cached_y0 = y0;
+            r0 = src.row(y0);
+            r1 = src.row((y0 + 1).min(max_y));
+        }
+        let (fx, fy) = ((qx & (ONE - 1)) as i32, (qy & (ONE - 1)) as i32);
         let (a, b) = (x0 * ch, (x0 + 1).min(max_x) * ch);
-        let (fx, fy) = (fx as i32, fy as i32);
         for c in 0..ch {
             // `a + (b - a) * f` form: three multiplies per subpixel instead of six.
             let (p00, p10) = (i32::from(r0[a + c]), i32::from(r0[b + c]));
@@ -200,7 +282,36 @@ where
     P: Pixel<Subpixel = u8>,
 {
     let h = Homography::from_affine(*m);
-    warp_perspective_into(src, dst, width, height, &h, interpolation)
+    let inv = h.inverse().ok_or(VisionError::InvalidParameter {
+        name: "m",
+        reason: "affine matrix is singular",
+    })?;
+    dst.resize_or_alloc(width, height)?;
+    let ch = P::CHANNELS;
+    let inv_n = inv.normalized().m;
+    let inv_aff = [
+        [inv_n[0][0] as f32, inv_n[0][1] as f32, inv_n[0][2] as f32],
+        [inv_n[1][0] as f32, inv_n[1][1] as f32, inv_n[1][2] as f32],
+    ];
+    let stride = dst.stride();
+    let (sw, sh) = (src.width() as f32, src.height() as f32);
+    let ramp: Vec<f32> = (0..width).map(|x| x as f32).collect();
+
+    for_each_row(
+        dst.as_raw_slice_mut(),
+        stride,
+        height,
+        || (vec![0_u32; width], vec![0_u32; width]),
+        |(xs, ys), y, drow| {
+            project_affine_row(xs, ys, &ramp, &inv_aff, y as f32, sw, sh);
+            let drow = &mut drow[..width * ch];
+            match interpolation {
+                Interpolation::Nearest => sample_nearest(drow, src, xs, ys),
+                Interpolation::Bilinear => sample_bilinear(drow, src, xs, ys),
+            }
+        },
+    );
+    Ok(())
 }
 
 /// Allocates and warps `src`. See [`warp_affine_into`].

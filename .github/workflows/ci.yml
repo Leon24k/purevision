@@ -52,6 +52,7 @@ jobs:
           run video_io -- "$out/synthetic.avi"
           run video_io -- "$out/synthetic.avi" "$out/edges.y4m" edges
           run orb_homography
+          run ml_pipeline
           run bench_compare -- "$out"
       - name: Build benchmarks
         run: cargo bench --workspace --no-run
