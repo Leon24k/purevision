@@ -48,11 +48,12 @@
 |---|---|
 | **Images** | `Image<P>`, zero-copy `ImageView` / ROI, `Frame`, `BufferPool`, `image` crate interop |
 | **Color** | RGB/BGR/RGBA/BGRA → gray, YUYV / NV12 → RGB or gray |
-| **Filtering** | Gaussian blur, Sobel, Canny, threshold / Otsu, morphology, pyramids |
-| **Geometry** | Resize, perspective and affine warp, contours with bounding boxes, Hough lines |
+| **Filtering** | Gaussian blur, Sobel, Canny, threshold / Otsu, CLAHE, morphology, pyramids |
+| **Geometry** | Resize, perspective & affine warp, Brown-Conrady lens undistortion & precomputed Q11 `RemapTable`, contours, Hough lines |
 | **Drawing** | Lines, rectangles, circles, markers, built-in bitmap text (all clipped) |
-| **Features** | FAST-9, Shi-Tomasi, min-eigenvalue corner map, multi-scale ORB, Hamming matching, RANSAC homography |
-| **Motion** | Pyramidal Lucas-Kanade, background subtraction, SORT multi-object tracker |
+| **Features** | FAST-9, Shi-Tomasi, min-eigenvalue corner map, multi-scale ORB, Dalal-Triggs HOG, Hamming matching, RANSAC + Levenberg-Marquardt homography |
+| **ML Bridge** | Aspect-preserving `letterbox` + coordinate unmapping, LUT-accelerated `CHW`/`HWC` `f32` tensor normalization (`ZERO_ONE`, `IMAGENET`, `CLIP`), `nms` / `class_aware_nms` / `soft_nms`, `BBox::giou` |
+| **Motion** | Pyramidal Lucas-Kanade, background subtraction, SORT & two-stage **ByteTrack** multi-object trackers |
 | **I/O** | Y4M and Motion-JPEG AVI files, webcams (`camera` feature), latest-frame capture thread |
 
 Every operator has an allocating form (`canny`) and a zero-allocation form (`canny_into`) for real-time loops.
@@ -117,14 +118,15 @@ cargo run --release -p purevision --example orb_homography                  # sy
 cargo run --release -p purevision --example orb_homography -- a.png b.png   # align your own images
 ```
 
-## Multi-Object Tracking
+## Multi-Object Tracking & ML Pipeline Glue
 
 ```bash
 cargo run --release -p purevision --example track_objects [-- tracks.avi]
+cargo run --release -p purevision --example ml_pipeline
 ```
 
-Static-camera pipeline: `BackgroundSubtractor` -> `morphology_into(Open)` -> `find_contours` -> `MultiObjectTracker`
-(SORT). Any detector that yields boxes can feed the tracker; IDs persist through short occlusions (`max_age`).
+- **Static-camera tracking:** `BackgroundSubtractor` -> `morphology_into(Open)` -> `find_contours` -> `MultiObjectTracker` (SORT).
+- **ML detector glue (`ort` / `burn` / `candle` / `tract`):** `prepare_rgb_tensor_into` (letterbox + CHW/HWC `f32` normalization) -> model inference -> `LetterboxInfo::unmap_xywh` -> `class_aware_nms` / `soft_nms` -> `ByteTracker` (two-stage high/low-confidence tracking that preserves IDs through occlusions).
 
 ## Video Files
 

@@ -10,7 +10,10 @@
 //! 5. [Detecting and tracking moving objects](#5-detecting-and-tracking-moving-objects)
 //! 6. [Video files](#6-video-files)
 //! 7. [Cameras](#7-cameras)
-//! 8. [Performance checklist](#8-performance-checklist)
+//! 8. [Lines and overlays](#8-lines-and-overlays)
+//! 9. [ML preprocessing, NMS and `ByteTrack`](#9-ml-preprocessing-nms-and-bytetrack)
+//! 10. [Lens undistortion and CLAHE](#10-lens-undistortion-and-clahe)
+//! 11. [Performance checklist](#11-performance-checklist)
 //!
 //! ## 1. Images, views and frames
 //!
@@ -297,7 +300,75 @@
 //! `warp_affine` with `Homography::rotation` rotates and scales about a point; `draw_circle` and
 //! `draw_marker` cover keypoints.
 //!
-//! ## 9. Performance checklist
+//! ## 9. ML preprocessing, NMS and `ByteTrack`
+//!
+//! `purevision` pairs directly with Rust inference engines (`ort`, `burn`, `candle`, `tract`):
+//! `prepare_rgb_tensor_into` letterboxes a frame and normalizes it to a flat `CHW` or `HWC` `f32`
+//! tensor, `LetterboxInfo::unmap_xywh` maps predicted boxes back to source pixels,
+//! `class_aware_nms` (or `soft_nms`) filters duplicates, and [`ByteTracker`](crate::video::ByteTracker)
+//! keeps IDs alive across low-confidence occlusions:
+//!
+//! ```
+//! use purevision::prelude::*;
+//!
+//! let mut src = Image::<Rgb8>::new(640, 480)?;
+//! src.fill(&[128, 64, 32]);
+//! let mut scratch = Image::<Rgb8>::new(640, 640)?;
+//! let mut tensor = Vec::new();
+//! let lb = prepare_rgb_tensor_into(
+//!     src.as_view(),
+//!     &mut scratch,
+//!     &mut tensor,
+//!     640,
+//!     640,
+//!     [114, 114, 114],
+//!     TensorLayout::Chw,
+//!     TensorNorm::ZERO_ONE,
+//! )?;
+//! assert_eq!(tensor.len(), 3 * 640 * 640);
+//!
+//! // Map model boxes back to 640x480, apply class-aware NMS, then update ByteTracker.
+//! let (x, y, w, h) = lb.unmap_xywh(100.0, 180.0, 60.0, 60.0);
+//! let dets = [
+//!     Detection::new(BBox::new(x, y, w, h), 0.9, 0),
+//!     Detection::new(BBox::new(x + 2.0, y + 2.0, w, h), 0.7, 0), // duplicate
+//! ];
+//! let kept = class_aware_nms(&dets, 0.45, 0.1)?;
+//! assert_eq!(kept, vec![0]);
+//!
+//! let mut tracker = ByteTracker::new(ByteTrackParams::default())?;
+//! let active = tracker.update(&[dets[kept[0]]]);
+//! assert_eq!(active[0].id, 1);
+//! # Ok::<(), VisionError>(())
+//! ```
+//!
+//! See the `ml_pipeline` example (`cargo run --release -p purevision --example ml_pipeline`).
+//!
+//! ## 10. Lens undistortion and CLAHE
+//!
+//! Precompute a [`RemapTable::undistort`](crate::imgproc::RemapTable::undistort) once from your
+//! camera's Brown-Conrady calibration parameters, then undistort every incoming frame with a fast
+//! fixed-point lookup via `remap_into`. For low-light or unevenly lit footage, `clahe_into`
+//! boosts local contrast without amplifying flat-region noise:
+//!
+//! ```
+//! use purevision::prelude::*;
+//!
+//! let k = CameraIntrinsics::new(520.0, 520.0, 160.0, 120.0)?;
+//! let d = Distortion::new(-0.2, 0.05, 0.0, 0.0, 0.0);
+//! let map = RemapTable::undistort(Size::new(320, 240), k, d, None)?;
+//!
+//! let mut gray = Image::<Gray8>::new(320, 240)?;
+//! gray.fill(&[80]);
+//! let mut undist = Image::<Gray8>::new(1, 1)?;
+//! let mut eq = Image::<Gray8>::new(1, 1)?;
+//! remap_into(gray.as_view(), &mut undist, &map, Interpolation::Bilinear)?;
+//! clahe_into(undist.as_view(), &mut eq, ClaheParams::default())?;
+//! assert_eq!(eq.size(), Size::new(320, 240));
+//! # Ok::<(), VisionError>(())
+//! ```
+//!
+//! ## 11. Performance checklist
 //!
 //! - Build with `--release`. AVX2 / AVX-512 code paths are chosen at run time (`simd` feature, on by
 //!   default), so no `RUSTFLAGS` are needed.

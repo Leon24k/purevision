@@ -53,6 +53,13 @@ def main(d):
     # Preallocated outputs, like the `*_into` calls on the Rust side.
     out = np.empty((480, 640), np.uint8)
     half = np.empty((240, 320), np.uint8)
+    aff_m = np.array([[0.95, 0.1, 10.0], [-0.08, 0.97, 5.0]], np.float64)
+    cam_k = np.array([[520.0, 0.0, 320.0], [0.0, 520.0, 240.0], [0.0, 0.0, 1.0]], np.float64)
+    cam_d = np.array([-0.2, 0.05, 0.001, -0.001, 0.0], np.float64)
+    map1, map2 = cv2.initUndistortRectifyMap(cam_k, cam_d, None, cam_k, (640, 480), cv2.CV_16SC2)
+    clahe_op = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None]
+    inv_std = (1.0 / np.array([0.229, 0.224, 0.225], np.float32))[:, None, None]
 
     ops = {
         "rgb_to_gray": lambda: cv2.cvtColor(rgb1, cv2.COLOR_RGB2GRAY, dst=out),
@@ -64,6 +71,10 @@ def main(d):
         "resize_bilinear_320x240": lambda: cv2.resize(g1, (320, 240), dst=half, interpolation=cv2.INTER_LINEAR),
         "pyr_down": lambda: cv2.pyrDown(g1, dst=half),
         "warp_perspective_bilinear": lambda: cv2.warpPerspective(g1, tilt, (640, 480), flags=cv2.INTER_LINEAR),
+        "warp_affine_bilinear": lambda: cv2.warpAffine(g1, aff_m, (640, 480), flags=cv2.INTER_LINEAR),
+        "remap_undistort": lambda: cv2.remap(g1, map1, map2, cv2.INTER_LINEAR, dst=out),
+        "clahe_8x8": lambda: clahe_op.apply(g1, dst=out),
+        "rgb_to_chw_tensor": lambda: (np.transpose(rgb1, (2, 0, 1)).astype(np.float32) * (1.0 / 255.0) - mean) * inv_std,
         "hough_lines_t80": lambda: cv2.HoughLines(pv_edges, 1, np.pi / 180, 80),
         "find_contours_external": lambda: cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE),
         "fast9_t20_nms": lambda: fast.detect(g1),
@@ -84,7 +95,18 @@ def main(d):
     agree = (pv_canny > 0) == (cv_canny > 0)
     print(f"Gaussian blur vs OpenCV (11x11, replicate): mean |diff| {blur_diff.mean():.3f}, max {blur_diff.max()}")
     print(f"Canny vs OpenCV on identical input: {agree.mean() * 100:.2f}% pixels agree, "
-          f"edge pixels {int((pv_canny > 0).sum())} vs {int((cv_canny > 0).sum())}\n")
+          f"edge pixels {int((pv_canny > 0).sum())} vs {int((cv_canny > 0).sum())}")
+    pv_undist = cv2.imread(f"{d}/pv_undistort.png", cv2.IMREAD_GRAYSCALE)
+    if pv_undist is not None:
+        cv_undist = cv2.remap(g1, map1, map2, cv2.INTER_LINEAR)
+        udiff = np.abs(pv_undist.astype(int) - cv_undist.astype(int))
+        print(f"Undistort remap vs OpenCV: mean |diff| {udiff.mean():.3f}, max {udiff.max()}")
+    pv_clahe = cv2.imread(f"{d}/pv_clahe.png", cv2.IMREAD_GRAYSCALE)
+    if pv_clahe is not None:
+        cv_clahe = clahe_op.apply(g1)
+        cdiff = np.abs(pv_clahe.astype(int) - cv_clahe.astype(int))
+        print(f"CLAHE 8x8 vs OpenCV: mean |diff| {cdiff.mean():.3f}, p95 {np.percentile(cdiff, 95):.1f}")
+    print()
 
     with open(f"{d}/purevision.csv") as f:
         ours = {r["op"]: float(r["ms"]) for r in csv.DictReader(f)}
