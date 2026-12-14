@@ -2,6 +2,17 @@
 
 All notable changes to `purevision`. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0](https://github.com/Leon24k/purevision/compare/v1.2.0...v1.3.0) (2026-12-14)
+
+
+### Features
+
+* export the ML pipeline API in the prelude and add the ml_pipeline example ([c78d0a1](https://github.com/Leon24k/purevision/commit/c78d0a16502b13712023fb99aacab471062cc6e0))
+* **features:** HOG descriptor and Levenberg-Marquardt homography refinement ([eb8c834](https://github.com/Leon24k/purevision/commit/eb8c83444be901e237e946e7b4aa7d4555f35b8c))
+* **imgproc:** letterbox and tensor preprocessing, lens undistortion, CLAHE ([e783fd5](https://github.com/Leon24k/purevision/commit/e783fd56f02f593e0a149d3a8ed7b9c8fa44e384))
+* ML pipeline bridge and automated releases ([d159105](https://github.com/Leon24k/purevision/commit/d1591058cfea0d6c30c38be762388bc1e8b306b6))
+* **video:** NMS, soft-NMS and two-stage ByteTrack tracker ([75f3333](https://github.com/Leon24k/purevision/commit/75f3333ee762407d9eb46ba5d18b86999e6f596b))
+
 ## [1.2.0] - 2026-12-14
 
 ### Added
