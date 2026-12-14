@@ -2,12 +2,16 @@
 //! multi-object tracking, and pipeline telemetry.
 
 pub mod background;
+pub mod bytetrack;
 pub mod fps;
+pub mod nms;
 pub mod optical_flow;
 pub mod tracker;
 
 pub use background::{BackgroundParams, BackgroundSubtractor};
+pub use bytetrack::{ByteTrack, ByteTrackParams, ByteTracker};
 pub use fps::FpsMeter;
+pub use nms::{Detection, SoftNmsMethod, class_aware_nms, nms, soft_nms};
 pub use optical_flow::{
     FlowPoint, LkParams, calc_optical_flow_pyr_lk, calc_optical_flow_pyr_lk_from_pyramids,
 };
@@ -327,5 +331,53 @@ mod tests {
         }
         assert_eq!(ids.len(), 2, "{ids:?}");
         assert!(bg.background().is_some());
+    }
+
+    #[test]
+    fn nms_class_aware_soft_nms_and_giou() {
+        let a = BBox::from_xyxy(10.0, 10.0, 50.0, 50.0);
+        let b = BBox::from_xyxy(100.0, 100.0, 140.0, 140.0);
+        assert_eq!(a.to_xyxy(), [10.0, 10.0, 50.0, 50.0]);
+        assert!((a.giou(a) - 1.0).abs() < 1e-6);
+        assert!(a.giou(b) < 0.0, "disjoint boxes have negative GIoU");
+
+        let dets = [
+            Detection::new(BBox::new(10.0, 10.0, 40.0, 40.0), 0.92, 0),
+            Detection::new(BBox::new(12.0, 12.0, 40.0, 40.0), 0.80, 0), // dup class 0
+            Detection::new(BBox::new(12.0, 12.0, 40.0, 40.0), 0.85, 1), // same spot, class 1
+            Detection::new(BBox::new(f32::NAN, 0.0, 10.0, 10.0), 0.99, 0), // invalid
+        ];
+        assert_eq!(nms(&dets, 0.5, 0.2).unwrap(), vec![0]);
+        assert_eq!(class_aware_nms(&dets, 0.5, 0.2).unwrap(), vec![0, 2]);
+
+        let soft = soft_nms(&dets, SoftNmsMethod::Gaussian { sigma: 0.5 }, 0.1).unwrap();
+        assert_eq!(soft[0].0, 0);
+        assert!(soft.iter().any(|&(idx, sc)| idx == 1 && sc < 0.80));
+    }
+
+    #[test]
+    fn bytetrack_recovers_occluded_low_score_detections_and_respects_classes() {
+        let mut bt = ByteTracker::new(ByteTrackParams::default()).unwrap();
+        let mut seen = std::collections::HashMap::<u64, Vec<u32>>::new();
+        for t in 0..25_u32 {
+            let tf = t as f32;
+            // Object A (class 0) dips to score 0.2 during frames 10..=14 (below high thresh 0.5, above low 0.1).
+            let score_a = if (10..=14).contains(&t) { 0.2 } else { 0.85 };
+            let mut dets = vec![
+                Detection::new(BBox::new(10.0 + 3.0 * tf, 20.0, 32.0, 32.0), score_a, 0),
+                Detection::new(BBox::new(200.0 - 2.0 * tf, 80.0, 36.0, 28.0), 0.90, 1),
+            ];
+            // Random low-confidence background noise should NEVER spawn a new track.
+            if t == 12 {
+                dets.push(Detection::new(BBox::new(350.0, 350.0, 20.0, 20.0), 0.25, 0));
+            }
+            for tr in bt.update(&dets) {
+                seen.entry(tr.id).or_default().push(t);
+            }
+        }
+        assert_eq!(seen.len(), 2, "only 2 real tracks should exist: {seen:?}");
+        // Track 1 must have stayed continuously tracked across every single frame (0..25), including the low-score dip!
+        assert_eq!(seen[&1].len(), 25, "Track 1 lost frames: {:?}", seen[&1]);
+        assert_eq!(seen[&2].len(), 25);
     }
 }

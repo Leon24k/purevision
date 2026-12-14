@@ -37,6 +37,16 @@ impl BBox {
         )
     }
 
+    /// Creates a box from corner coordinates `[x1, y1, x2, y2]` (clamping negative extents to `0`).
+    pub fn from_xyxy(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self::new(x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
+    }
+
+    /// Returns corner coordinates `[x1, y1, x2, y2]`.
+    pub fn to_xyxy(self) -> [f32; 4] {
+        [self.x, self.y, self.x + self.width, self.y + self.height]
+    }
+
     /// Center point.
     pub fn center(self) -> Point2f {
         Point2f::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
@@ -66,6 +76,31 @@ impl BBox {
         let inter = iw * ih;
         let union = self.area() + other.area() - inter;
         if union > 0.0 { inter / union } else { 0.0 }
+    }
+
+    /// Generalized Intersection over Union (`GIoU`, Rezatofighi et al. 2019) in `-1.0..=1.0`.
+    ///
+    /// Unlike plain `IoU`, `GIoU` remains informative when two boxes do not overlap.
+    pub fn giou(self, other: Self) -> f32 {
+        let ax2 = self.x + self.width;
+        let ay2 = self.y + self.height;
+        let bx2 = other.x + other.width;
+        let by2 = other.y + other.height;
+
+        let iw = (ax2.min(bx2) - self.x.max(other.x)).max(0.0);
+        let ih = (ay2.min(by2) - self.y.max(other.y)).max(0.0);
+        let inter = iw * ih;
+        let union = self.area() + other.area() - inter;
+        let iou = if union > 0.0 { inter / union } else { 0.0 };
+
+        let cw = (ax2.max(bx2) - self.x.min(other.x)).max(0.0);
+        let ch = (ay2.max(by2) - self.y.min(other.y)).max(0.0);
+        let enclose = cw * ch;
+        if enclose > 0.0 {
+            iou - (enclose - union) / enclose
+        } else {
+            iou
+        }
     }
 }
 
@@ -175,13 +210,13 @@ fn scale(b: BBox) -> f32 {
 /// SORT's 7/8-D model has block-diagonal `F`, `H`, `Q`, `R` and starts with a diagonal `P`, so it
 /// is exactly four independent 2-D filters; this keeps the math scalar.
 #[derive(Debug, Clone, Copy)]
-struct Kalman1 {
-    x: [f32; 2],
+pub(crate) struct Kalman1 {
+    pub(crate) x: [f32; 2],
     p: [[f32; 2]; 2],
 }
 
 impl Kalman1 {
-    fn new(z: f32, s: f32) -> Self {
+    pub(crate) fn new(z: f32, s: f32) -> Self {
         let pos = 0.1 * s;
         // Unknown initial velocity: large variance so the second measurement sets it.
         let vel = s;
@@ -191,7 +226,7 @@ impl Kalman1 {
         }
     }
 
-    fn predict(&mut self, s: f32) {
+    pub(crate) fn predict(&mut self, s: f32) {
         let (q_pos, q_vel) = ((0.05 * s).powi(2), (0.0125 * s).powi(2));
         let [[p00, p01], [_, p11]] = self.p;
         self.x[0] += self.x[1];
@@ -199,7 +234,7 @@ impl Kalman1 {
         self.p = [[p00 + 2.0 * p01 + p11 + q_pos, p01n], [p01n, p11 + q_vel]];
     }
 
-    fn update(&mut self, z: f32, s: f32) {
+    pub(crate) fn update(&mut self, z: f32, s: f32) {
         let r = (0.05 * s).powi(2) + 0.25;
         let [[p00, p01], [_, p11]] = self.p;
         let sv = p00 + r;
